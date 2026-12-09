@@ -17,6 +17,14 @@ class RegisterIndexError(TinyGPUError):
     """Raised when a register index outside ``0..15`` is used."""
 
 
+class VectorIndexError(TinyGPUError):
+    """Raised when a vector register index outside ``0..15`` is used."""
+
+
+class LaneIndexError(TinyGPUError):
+    """Raised when a SIMD lane index outside ``0..3`` is used."""
+
+
 class MemoryError_(TinyGPUError):
     """Base class for memory related errors.
 

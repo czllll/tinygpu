@@ -154,6 +154,61 @@ def test_labels_account_for_li_expansion() -> None:
     assert program[3] == Instruction(Opcode.JMP, imm=-2)
 
 
+def test_vector_program_assembly() -> None:
+    source = """
+        VLI V1, 10
+        LI R1, 0
+        VBCAST V2, R1
+        VADD V3, V1, V2
+        VMOV V4, V3
+        VNOT V5, V4
+        VLOAD V6, [R1]
+        VSTORE V6, [R1 + 16]
+        VEXTRACT R2, V6, 2
+        VINSERT V6, R2, 3
+        HALT
+    """
+    program = assemble(source)
+    assert [instruction.opcode for instruction in program] == [
+        Opcode.VLI,
+        Opcode.LI,
+        Opcode.VBCAST,
+        Opcode.VADD,
+        Opcode.VMOV,
+        Opcode.VNOT,
+        Opcode.VLOAD,
+        Opcode.VSTORE,
+        Opcode.VEXTRACT,
+        Opcode.VINSERT,
+        Opcode.HALT,
+    ]
+    assert program[0] == Instruction(Opcode.VLI, rd=1, imm=10)
+    assert program[1] == Instruction(Opcode.LI, rd=1, imm=0)
+    assert program[2] == Instruction(Opcode.VBCAST, rd=2, rs1=1)
+    assert program[3] == Instruction(Opcode.VADD, rd=3, rs1=1, rs2=2)
+    assert program[6] == Instruction(Opcode.VLOAD, rd=6, rs1=1, imm=0)
+    assert program[7] == Instruction(Opcode.VSTORE, rd=6, rs1=1, imm=16)
+    assert program[8] == Instruction(Opcode.VEXTRACT, rd=2, rs1=6, rs2=2)
+    assert program[9] == Instruction(Opcode.VINSERT, rd=6, rs1=2, rs2=3)
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("VADD V1, V2", "expects 3 operand"),
+        ("VEXTRACT R1, V2, 4", "lane index 4 out of range"),
+        ("VINSERT V1, R2, -1", "lane index -1 out of range"),
+        ("VLI V16, 1", "vector register index out of range"),
+        ("VADD V1, R2, V3", "invalid vector register"),
+        ("VBCAST V1, V2", "invalid register"),
+        ("VLOAD R1, [R2]", "invalid vector register"),
+    ],
+)
+def test_vector_assembler_errors(source: str, message: str) -> None:
+    with pytest.raises(AssemblerError, match=message):
+        assemble(source)
+
+
 def test_duplicate_label_error() -> None:
     with pytest.raises(AssemblerError, match="duplicate label"):
         assemble("loop:\nLI R1, 1\nloop:\nHALT")

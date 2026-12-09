@@ -179,6 +179,109 @@ LOAD R3, 4(R1)
 - Any subsequent `step()` raises `ExecutionHaltedError`.
 - `run()` returns normally after HALT.
 
+## Vector data movement
+
+### `VMOV Vd, Vs1`
+
+- Format: R-Type.
+- Operation: all four lanes of `Vd` ← `Vs1`.
+- `V0` is an ordinary vector register.
+
+### `VLI Vd, imm`
+
+- Format: I-Type.
+- Operation: every lane of `Vd` ← sign-extended 18-bit `imm`.
+- The immediate is narrow; load a full 32-bit value into a scalar register and
+  use `VBCAST` when needed.
+
+### `VBCAST Vd, Rs1`
+
+- Format: R-Type.
+- Operation: every lane of `Vd` ← `R[Rs1]`.
+- `Rs1` names a scalar register; `Vd` names a vector register.
+
+### `VEXTRACT Rd, Vs1, lane`
+
+- Format: R-Type, with `rs2` holding the lane index.
+- Operation: `R[Rd] ← V[Vs1].lane[lane]`, where `lane` is 0–3.
+- `Rd` names a scalar register.
+
+### `VINSERT Vd, Rs1, lane`
+
+- Format: R-Type, with `rs2` holding the lane index.
+- Operation: `V[Vd].lane[lane] ← R[Rs1]`; other lanes are preserved.
+- `Vd` names a vector register; `Rs1` names a scalar register.
+
+## Vector arithmetic
+
+All vector arithmetic is lane-wise. `Vd`, `Vs1`, and `Vs2` are vector
+registers.
+
+### `VADD Vd, Vs1, Vs2`
+
+- Operation: `Vd[i] = u32(Vs1[i] + Vs2[i])`.
+
+### `VSUB Vd, Vs1, Vs2`
+
+- Operation: `Vd[i] = u32(Vs1[i] - Vs2[i])`.
+
+### `VMUL Vd, Vs1, Vs2`
+
+- Operation: low 32 bits of the unsigned product.
+
+### `VDIV Vd, Vs1, Vs2`
+
+- Operation: signed division, truncated toward zero.
+- Any zero divisor lane raises `DivideByZeroError`; `Vd` is not updated.
+- `0x80000000 / -1` produces `0x80000000`.
+
+## Vector logic and shifts
+
+### `VAND Vd, Vs1, Vs2`
+
+- Operation: lane-wise bitwise AND.
+
+### `VOR Vd, Vs1, Vs2`
+
+- Operation: lane-wise bitwise OR.
+
+### `VXOR Vd, Vs1, Vs2`
+
+- Operation: lane-wise bitwise XOR.
+
+### `VNOT Vd, Vs1`
+
+- Operation: lane-wise bitwise NOT.
+
+### `VSHL Vd, Vs1, Vs2`
+
+- Operation: `Vd[i] = u32(Vs1[i] << (Vs2[i] & 31))`.
+
+### `VSHR Vd, Vs1, Vs2`
+
+- Operation: `Vd[i] = Vs1[i] >> (Vs2[i] & 31)`.
+
+### `VSAR Vd, Vs1, Vs2`
+
+- Operation: `Vd[i] = u32(s32(Vs1[i]) >> (Vs2[i] & 31))`.
+
+## Vector memory
+
+### `VLOAD Vd, [Rbase + offset]`
+
+- Format: M-Type.
+- Operation: read four little-endian 32-bit words from
+  `R[Rbase] + offset` into the four lanes of `Vd`.
+- Requires 16-byte alignment and the full 128-bit transfer must fit in memory.
+- Logged as four consecutive 32-bit reads.
+
+### `VSTORE Vd, [Rbase + offset]`
+
+- Format: M-Type.
+- Operation: write the four lanes of `Vd` as little-endian 32-bit words.
+- Requires 16-byte alignment and the full 128-bit transfer must fit in memory.
+- Logged as four consecutive 32-bit writes.
+
 ## Pseudo-instructions
 
 | Source | Expansion |

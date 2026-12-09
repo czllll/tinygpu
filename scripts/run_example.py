@@ -46,6 +46,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Executed {steps} step(s).")
         print("Registers:")
         print(gpu.dump_registers(nonzero_only=True) or "(all zero)")
+        vectors = gpu.dump_vectors(nonzero_only=True)
+        if vectors:
+            print("Vectors:")
+            print(vectors)
     return 0
 
 

@@ -1,7 +1,7 @@
 # Design Decisions
 
 This record captures the architecture decisions taken while implementing
-TinyGPU v0.1, including the alternatives considered. Where the PRD left a
+TinyGPU v0.1 and v0.2, including the alternatives considered. Where the PRD left a
 choice open or contained an internal conflict, the resolution is documented
 here rather than silently changed.
 
@@ -182,3 +182,65 @@ separate `Instruction` list and are not fetched from data memory.
 **Rationale.** v0.1 has no unified program/data address space requirement, and
 a separate program representation makes the fetch/decode path explicit. A
 future Harvard-style instruction memory can mirror this split directly in RTL.
+
+## DD-015: Four fixed 32-bit lanes per vector register
+
+**Decision.** v0.2 adds 16 vector registers of 128 bits, each viewed as four
+32-bit lanes. Lane semantics reuse the scalar 32-bit ALU operations unchanged.
+
+**Rationale.** Four 32-bit lanes are the smallest useful SIMD width that
+matches the 32-bit scalar datapath, keeps the encoder unchanged (128 bits is
+four words in memory), and is directly mappable to FPGA DSP/LUT structures.
+The lane count is a named constant (`LANE_COUNT`) so later versions can widen
+the datapath without touching instruction semantics.
+
+## DD-016: Vector registers reuse the scalar instruction formats
+
+**Decision.** Vector instructions reuse the existing R/I/M formats and opcodes
+`0x16`–`0x27`. The opcode alone determines whether an encoded register field
+names a scalar or vector register.
+
+**Rationale.** Adding a new format would duplicate decode logic for no gain;
+all vector operations need at most two source registers, one destination, and
+(for lanes and offsets) one small immediate. A separate opcode range keeps the
+scalar ISA bit-for-bit compatible with v0.1.
+
+## DD-017: `V0` is not a zero register
+
+**Decision.** All 16 vector registers are writable. Only scalar `R0` is
+hard-wired to zero.
+
+**Rationale.** A zero vector register is rarely useful, and reserving `V0`
+would reduce the already small register file. Programs that need zeros can use
+`VLI Vd, 0`.
+
+## DD-018: `VEXTRACT`/`VINSERT` use the `rs2` field as the lane index
+
+**Decision.** The lane selector is a 2-bit field carried in `rs2`. The decoder
+and the `Instruction` constructor reject lane values outside `0..3`; the
+assembler rejects them with a source line.
+
+**Rationale.** Two bits are enough for four lanes, and reusing `rs2` avoids a
+new format. Validating at construction time keeps malformed instructions from
+ever entering the program list.
+
+## DD-019: 128-bit vector accesses must be 16-byte aligned
+
+**Decision.** `VLOAD`/`VSTORE` require `address % 16 == 0` and the full 16
+bytes must fit inside the 64 KiB memory. Each transfer is logged as four
+consecutive 32-bit memory accesses.
+
+**Rationale.** Alignment is a hard requirement for the future RTL memory
+interface, and it makes lane ordering unambiguous. Logging per 32-bit word
+keeps the existing `MemoryAccess` record unchanged and lets tests observe
+exactly the words that moved.
+
+## DD-020: No vector reductions, compares, or branches in v0.2
+
+**Decision.** v0.2 provides element-wise arithmetic, logic, shifts, lane
+movement, and load/store only. Reductions and vector control flow are deferred.
+
+**Rationale.** The PRD roadmap scopes v0.2 to SIMD execution. Deferring these
+keeps the ISA surface small and avoids committing to a mask/predication model
+before the v0.3 scheduling work clarifies it. `VEXTRACT` plus scalar
+instructions can express reductions today.

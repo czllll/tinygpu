@@ -287,3 +287,122 @@ def test_trace_and_current_instruction() -> None:
     assert core.current_instruction is not None
     assert core.current_instruction.opcode is Opcode.HALT
     assert core.dump_trace() == ["[0000] LI R1, 1", "[0001] HALT"]
+
+
+def test_vector_arithmetic_instructions() -> None:
+    core = Core()
+    core.load_program(
+        assemble(
+            """
+            VLI V1, 10
+            VLI V2, 3
+            VADD V3, V1, V2
+            VSUB V4, V1, V2
+            VMUL V5, V1, V2
+            VDIV V6, V1, V2
+            VAND V7, V1, V2
+            VOR V8, V1, V2
+            VXOR V9, V1, V2
+            VNOT V10, V2
+            VSHL V11, V1, V2
+            VSHR V12, V1, V2
+            VLI V13, -8
+            VSAR V14, V13, V2
+            HALT
+            """
+        )
+    )
+    core.run()
+    assert core.vectors.read(3) == (13, 13, 13, 13)
+    assert core.vectors.read(4) == (7, 7, 7, 7)
+    assert core.vectors.read(5) == (30, 30, 30, 30)
+    assert core.vectors.read(6) == (3, 3, 3, 3)
+    assert core.vectors.read(7) == (2, 2, 2, 2)
+    assert core.vectors.read(8) == (11, 11, 11, 11)
+    assert core.vectors.read(9) == (9, 9, 9, 9)
+    assert core.vectors.read(10) == (0xFFFF_FFFC,) * 4
+    assert core.vectors.read(11) == (80, 80, 80, 80)
+    assert core.vectors.read(12) == (1, 1, 1, 1)
+    assert core.vectors.read(14) == (0xFFFF_FFFF,) * 4
+
+
+def test_vector_scalar_bridge_and_moves() -> None:
+    core = Core()
+    core.load_program(
+        assemble(
+            """
+            VLI V1, 7
+            LI R1, 42
+            VINSERT V1, R1, 2
+            VEXTRACT R2, V1, 2
+            VEXTRACT R3, V1, 1
+            VBCAST V2, R1
+            VMOV V3, V1
+            VLI V0, 5
+            HALT
+            """
+        )
+    )
+    core.run()
+    assert core.vectors.read(1) == (7, 7, 42, 7)
+    assert core.vectors.read(2) == (42, 42, 42, 42)
+    assert core.vectors.read(3) == (7, 7, 42, 7)
+    assert core.vectors.read(0) == (5, 5, 5, 5)
+    assert core.registers.read(2) == 42
+    assert core.registers.read(3) == 7
+
+
+def test_vector_load_store_and_memory_log() -> None:
+    core = Core()
+    core.load_program(
+        assemble(
+            """
+            LI R1, 0
+            VLI V1, 11
+            VSTORE V1, [R1]
+            VLI V2, 0
+            VLOAD V2, [R1]
+            HALT
+            """
+        )
+    )
+    core.run()
+    assert core.vectors.read(2) == (11, 11, 11, 11)
+    assert core.memory.read_u32x4(0) == (11, 11, 11, 11)
+    assert len(core.memory_log) == 8
+    assert [access.kind for access in core.memory_log[:4]] == ["write"] * 4
+    assert [access.kind for access in core.memory_log[4:]] == ["read"] * 4
+    assert [access.address for access in core.memory_log[:4]] == [0, 4, 8, 12]
+
+
+def test_vector_load_requires_16_byte_alignment() -> None:
+    core = Core()
+    core.load_program(assemble("LI R1, 4\nVLOAD V1, [R1]\nHALT"))
+    with pytest.raises(UnalignedAccessError):
+        core.run()
+
+
+def test_vector_load_out_of_range() -> None:
+    core = Core()
+    core.load_program(assemble("LI R1, 65536\nVLOAD V1, [R1]\nHALT"))
+    with pytest.raises(AddressOutOfRangeError):
+        core.run()
+
+
+def test_vector_division_by_zero_propagates() -> None:
+    core = Core()
+    core.load_program(assemble("VLI V1, 1\nVLI V2, 0\nVDIV V3, V1, V2\nHALT"))
+    with pytest.raises(DivideByZeroError):
+        core.run()
+    assert core.vectors.read(3) == (0, 0, 0, 0)
+
+
+def test_reset_clears_vectors_but_restart_preserves_them() -> None:
+    core = Core()
+    core.load_program(assemble("HALT"))
+    core.vectors.write(1, [1, 2, 3, 4])
+    core.restart()
+    assert core.vectors.read(1) == (1, 2, 3, 4)
+    core.reset()
+    assert core.vectors.read(1) == (0, 0, 0, 0)
+    assert core.snapshot_vectors(nonzero_only=True) == {}

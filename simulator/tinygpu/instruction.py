@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 
 from .exceptions import IllegalInstructionError, IllegalOpcodeError
+from .vector import LANE_COUNT
 
 WORD_BITS = 32
 WORD_MASK = 0xFFFF_FFFF
@@ -54,6 +55,24 @@ class Opcode(IntEnum):
     BNE = 0x13
     HALT = 0x14
     LUI = 0x15
+    VMOV = 0x16
+    VLI = 0x17
+    VADD = 0x18
+    VSUB = 0x19
+    VMUL = 0x1A
+    VDIV = 0x1B
+    VAND = 0x1C
+    VOR = 0x1D
+    VXOR = 0x1E
+    VNOT = 0x1F
+    VSHL = 0x20
+    VSHR = 0x21
+    VSAR = 0x22
+    VBCAST = 0x23
+    VEXTRACT = 0x24
+    VINSERT = 0x25
+    VLOAD = 0x26
+    VSTORE = 0x27
 
 
 class Format(Enum):
@@ -88,15 +107,57 @@ _FORMATS: dict[Opcode, Format] = {
     Opcode.BNE: Format.B,
     Opcode.HALT: Format.NONE,
     Opcode.LUI: Format.I,
+    Opcode.VMOV: Format.R,
+    Opcode.VLI: Format.I,
+    Opcode.VADD: Format.R,
+    Opcode.VSUB: Format.R,
+    Opcode.VMUL: Format.R,
+    Opcode.VDIV: Format.R,
+    Opcode.VAND: Format.R,
+    Opcode.VOR: Format.R,
+    Opcode.VXOR: Format.R,
+    Opcode.VNOT: Format.R,
+    Opcode.VSHL: Format.R,
+    Opcode.VSHR: Format.R,
+    Opcode.VSAR: Format.R,
+    Opcode.VBCAST: Format.R,
+    Opcode.VEXTRACT: Format.R,
+    Opcode.VINSERT: Format.R,
+    Opcode.VLOAD: Format.M,
+    Opcode.VSTORE: Format.M,
 }
 
-# Opcodes whose instruction semantics only use ``rd`` and ``rs1``.  The unused
-# field must be zero in a canonical instruction.
-_RD_RS1_ONLY = {Opcode.MOV, Opcode.NOT, Opcode.LI, Opcode.LUI}
+# Opcodes whose semantics use only ``rd`` and ``rs1`` (or ``rd`` and ``imm``
+# for I-Type instructions).  Unused fields must be zero in canonical form.
+_RD_RS1_ONLY = {
+    Opcode.MOV,
+    Opcode.NOT,
+    Opcode.LI,
+    Opcode.LUI,
+    Opcode.VMOV,
+    Opcode.VNOT,
+    Opcode.VBCAST,
+    Opcode.VLI,
+}
 _RS1_RS2_ONLY = {Opcode.BEQ, Opcode.BNE}
 _RD_RS1_IMM_ONLY = {Opcode.ADDI}
 _NO_FIELDS = {Opcode.HALT}
 _JUMP = {Opcode.JMP}
+_LANE_FIELD = {Opcode.VEXTRACT, Opcode.VINSERT}
+_VECTOR_TWO_REGISTER = {Opcode.VMOV, Opcode.VNOT}
+_VECTOR_BINARY = {
+    Opcode.VADD,
+    Opcode.VSUB,
+    Opcode.VMUL,
+    Opcode.VDIV,
+    Opcode.VAND,
+    Opcode.VOR,
+    Opcode.VXOR,
+    Opcode.VSHL,
+    Opcode.VSHR,
+    Opcode.VSAR,
+}
+_VECTOR_MEMORY = {Opcode.VLOAD, Opcode.VSTORE}
 
 
 def format_of(opcode: Opcode) -> Format:
@@ -150,6 +211,11 @@ class Instruction:
     * B-Type: ``rs1``/``rs2`` compared registers, ``imm`` PC-relative offset.
     * HALT: no fields.
 
+    Vector instructions reuse these formats.  Their register fields name
+    vector registers (``V0``–``V15``) unless the opcode explicitly moves data
+    between the scalar and vector files.  ``VEXTRACT``/``VINSERT`` store the
+    lane index in ``rs2``.
+
     Unused fields must be zero.  This keeps decoding deterministic and makes
     ``decode(encode(instruction)) == instruction`` hold for every instruction
     that can be constructed.
@@ -182,6 +248,10 @@ class Instruction:
                 )
         if "imm" not in used and self.imm != 0:
             raise IllegalInstructionError(f"{self.opcode.name}: unused field imm must be zero")
+        if self.opcode in _LANE_FIELD and not 0 <= self.rs2 < LANE_COUNT:
+            raise IllegalInstructionError(
+                f"{self.opcode.name}: lane must be in 0..{LANE_COUNT - 1}"
+            )
 
     @property
     def format(self) -> Format:
@@ -295,7 +365,7 @@ def format_instruction(instruction: Instruction) -> str:
         return f"{name} {instruction.imm}"
     if op in _RS1_RS2_ONLY:
         return f"{name} R{instruction.rs1}, R{instruction.rs2}, {instruction.imm}"
-    if op in (Opcode.LOAD, Opcode.STORE):
+    if op in (Opcode.LOAD, Opcode.STORE) or op in _VECTOR_MEMORY:
         offset = instruction.imm
         if offset == 0:
             address = f"[R{instruction.rs1}]"
@@ -303,13 +373,24 @@ def format_instruction(instruction: Instruction) -> str:
             address = f"[R{instruction.rs1} + {offset}]"
         else:
             address = f"[R{instruction.rs1} - {abs(offset)}]"
-        return f"{name} R{instruction.rd}, {address}"
-    if op is Opcode.LI:
+        prefix = "V" if op in _VECTOR_MEMORY else "R"
+        return f"{name} {prefix}{instruction.rd}, {address}"
+    if op in (Opcode.LI, Opcode.LUI):
         return f"{name} R{instruction.rd}, {instruction.imm}"
-    if op is Opcode.LUI:
-        return f"{name} R{instruction.rd}, {instruction.imm}"
+    if op is Opcode.VLI:
+        return f"{name} V{instruction.rd}, {instruction.imm}"
     if op is Opcode.ADDI:
         return f"{name} R{instruction.rd}, R{instruction.rs1}, {instruction.imm}"
     if op in (Opcode.MOV, Opcode.NOT):
         return f"{name} R{instruction.rd}, R{instruction.rs1}"
+    if op in _VECTOR_TWO_REGISTER:
+        return f"{name} V{instruction.rd}, V{instruction.rs1}"
+    if op is Opcode.VBCAST:
+        return f"{name} V{instruction.rd}, R{instruction.rs1}"
+    if op is Opcode.VEXTRACT:
+        return f"{name} R{instruction.rd}, V{instruction.rs1}, {instruction.rs2}"
+    if op is Opcode.VINSERT:
+        return f"{name} V{instruction.rd}, R{instruction.rs1}, {instruction.rs2}"
+    if op in _VECTOR_BINARY:
+        return f"{name} V{instruction.rd}, V{instruction.rs1}, V{instruction.rs2}"
     return f"{name} R{instruction.rd}, R{instruction.rs1}, R{instruction.rs2}"

@@ -6,11 +6,14 @@ accesses must be 4-byte aligned and fully contained in the address space.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from .exceptions import AddressOutOfRangeError, UnalignedAccessError
 
 MEMORY_SIZE = 64 * 1024
 ADDRESS_WIDTH = 16
 WORD_BYTES = 4
+VECTOR_BYTES = 16
 WORD_MASK = 0xFFFF_FFFF
 
 
@@ -79,6 +82,35 @@ class Memory:
         self._data[address : address + WORD_BYTES] = (value & WORD_MASK).to_bytes(
             WORD_BYTES, "little"
         )
+
+    def read_u32x4(self, address: int) -> tuple[int, int, int, int]:
+        """Read one aligned 128-bit vector (four little-endian words)."""
+
+        address = self._check_vector_access(address)
+        return (
+            self.read_u32(address),
+            self.read_u32(address + WORD_BYTES),
+            self.read_u32(address + 2 * WORD_BYTES),
+            self.read_u32(address + 3 * WORD_BYTES),
+        )
+
+    def write_u32x4(self, address: int, values: Sequence[int]) -> None:
+        """Write one aligned 128-bit vector (four little-endian words)."""
+
+        address = self._check_vector_access(address)
+        lanes = list(values)
+        if len(lanes) != 4:
+            raise ValueError(f"expected 4 lane values, got {len(lanes)}")
+        for index, value in enumerate(lanes):
+            self.write_u32(address + index * WORD_BYTES, value)
+
+    def _check_vector_access(self, address: int) -> int:
+        address = validate_address(address)
+        if address % VECTOR_BYTES != 0:
+            raise UnalignedAccessError(f"unaligned 128-bit access at address 0x{address:X}")
+        if address + VECTOR_BYTES > MEMORY_SIZE:
+            raise AddressOutOfRangeError(f"128-bit access at 0x{address:X} crosses end of memory")
+        return address
 
     def read_bytes(self, address: int, length: int) -> bytes:
         """Read ``length`` bytes starting at ``address``."""

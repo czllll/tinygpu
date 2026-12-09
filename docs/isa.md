@@ -1,9 +1,9 @@
-# TinyGPU v0.1 ISA Specification
+# TinyGPU v0.2 ISA Specification
 
-This document is the normative description of the TinyGPU v0.1 instruction
-set. The Python simulator in `simulator/tinygpu/` implements this
-specification and is intended to be the behavioural reference for a future
-SystemVerilog implementation.
+This document is the normative description of the TinyGPU v0.2 instruction
+set: the v0.1 scalar ISA plus the SIMD vector extension. The Python simulator
+in `simulator/tinygpu/` implements this specification and is intended to be the
+behavioural reference for a future SystemVerilog implementation.
 
 ## 1. Machine model
 
@@ -17,7 +17,10 @@ SystemVerilog implementation.
 | Byte order | Little endian |
 | Instruction width | 32 bit, fixed |
 | ALU width | 32 bit |
+| Vector registers | 16 (`V0`–`V15`), 128 bit each |
+| Vector lanes | 4 × 32 bit per register |
 | Word accesses | 32 bit, 4-byte aligned |
+| Vector accesses | 128 bit, 16-byte aligned |
 | Execution cores | 1 |
 | Execution order | Sequential, in program order |
 | Program counter | Index of the current instruction (not a byte address) |
@@ -115,6 +118,28 @@ canonical instruction. The decoder rejects non-zero reserved bits.
 | 0x13 | `BNE` | B | branch if `Rs1 != Rs2` |
 | 0x14 | `HALT` | N | stop execution |
 | 0x15 | `LUI` | I | `Rd = (imm18 & 0x3FFFF) << 14` |
+| 0x16 | `VMOV` | R | vector copy |
+| 0x17 | `VLI` | I | broadcast sign-extended immediate to all lanes |
+| 0x18 | `VADD` | R | lane-wise add |
+| 0x19 | `VSUB` | R | lane-wise subtract |
+| 0x1A | `VMUL` | R | lane-wise multiply (low 32 bits) |
+| 0x1B | `VDIV` | R | lane-wise signed divide |
+| 0x1C | `VAND` | R | lane-wise bitwise AND |
+| 0x1D | `VOR` | R | lane-wise bitwise OR |
+| 0x1E | `VXOR` | R | lane-wise bitwise XOR |
+| 0x1F | `VNOT` | R | lane-wise bitwise NOT |
+| 0x20 | `VSHL` | R | lane-wise logical left shift |
+| 0x21 | `VSHR` | R | lane-wise logical right shift |
+| 0x22 | `VSAR` | R | lane-wise arithmetic right shift |
+| 0x23 | `VBCAST` | R | broadcast scalar to vector |
+| 0x24 | `VEXTRACT` | R | extract one vector lane to a scalar register |
+| 0x25 | `VINSERT` | R | insert a scalar register into one vector lane |
+| 0x26 | `VLOAD` | M | load 128 bits into a vector register |
+| 0x27 | `VSTORE` | M | store 128 bits from a vector register |
+
+Vector instructions reuse the scalar formats. `VEXTRACT` and `VINSERT` use the
+`rs2` field as a lane index (0–3). The full vector specification is in
+[`simd.md`](simd.md).
 
 `LUI` is a v0.1 extension used by the assembler to materialise 32-bit
 constants. It is fully specified here and implemented by the core.
@@ -192,7 +217,8 @@ STORE Rd, [Rs1 + offset]   address = R[Rs1] + offset
 
 - The effective address is computed with ordinary integer arithmetic; a
   negative or oversized result is an address error rather than a wrap.
-- Only 4-byte-aligned 32-bit accesses are supported in v0.1.
+- Scalar loads and stores support 4-byte-aligned 32-bit accesses.
+- `VLOAD`/`VSTORE` transfer 128 bits and require 16-byte alignment.
 - Loads and stores are logged by the simulator for debugging.
 
 ### Control flow
@@ -255,9 +281,12 @@ Instruction.decode(i.encode()) == i
 | Condition | Exception |
 | --- | --- |
 | Register index not in 0–15 | `RegisterIndexError` |
+| Vector index not in 0–15 | `VectorIndexError` |
+| Lane index not in 0–3 | `LaneIndexError` |
 | Address outside 64 KiB | `AddressOutOfRangeError` |
 | 32-bit access not 4-byte aligned | `UnalignedAccessError` |
-| `DIV` by zero | `DivideByZeroError` |
+| 128-bit access not 16-byte aligned | `UnalignedAccessError` |
+| `DIV`/`VDIV` by zero | `DivideByZeroError` |
 | Unknown opcode | `IllegalOpcodeError` |
 | Invalid/reserved instruction fields | `IllegalInstructionError` |
 | PC outside program | `ProgramCounterError` |
@@ -279,11 +308,17 @@ BEQ    R1, R2, label
 BNE    R1, R0, 4
 JMP    label
 HALT
+
+VLI     V1, 10
+VADD    V2, V1, V3
+VSTORE  V2, [R1 + 16]
+VEXTRACT R5, V2, 3
 ```
 
-Immediates accept decimal and hexadecimal, with an optional sign. Register
-names are case-insensitive (`R1`, `r1`). Mnemonics are case-insensitive.
-Labels are case-sensitive and must start with a letter or underscore.
+Immediates accept decimal and hexadecimal, with an optional sign. Scalar
+register names are case-insensitive (`R1`, `r1`) and vector register names are
+case-insensitive (`V1`, `v1`). Mnemonics are case-insensitive. Labels are
+case-sensitive and must start with a letter or underscore.
 
 Jump and branch operands may be a label or a numeric instruction offset.
 Labels are resolved after `LI` pseudo-instruction expansion, so offsets and

@@ -28,9 +28,11 @@ from pathlib import Path
 
 from .exceptions import AssemblerError, IllegalInstructionError
 from .instruction import IMMEDIATE_MAX, IMMEDIATE_MIN, Instruction, Opcode
+from .vector import LANE_COUNT
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
 _REGISTER_RE = re.compile(r"^[Rr](\d{1,2})$")
+_VECTOR_REGISTER_RE = re.compile(r"^[Vv](\d{1,2})$")
 _INT_RE = re.compile(r"^[+-]?(?:0[xX][0-9a-fA-F]+|\d+)$")
 _MEMORY_BRACKET_RE = re.compile(
     r"^\[\s*[Rr](?P<base>\d{1,2})\s*"
@@ -48,8 +50,31 @@ _TWO_REGISTER = {"MOV", "NOT"}
 _THREE_REGISTER = {"ADD", "SUB", "MUL", "DIV", "AND", "OR", "XOR", "SHL", "SHR", "SAR"}
 _MEMORY = {"LOAD", "STORE"}
 _BRANCH = {"BEQ", "BNE"}
+_VECTOR_TWO_REGISTER = {"VMOV", "VNOT"}
+_VECTOR_THREE_REGISTER = {
+    "VADD",
+    "VSUB",
+    "VMUL",
+    "VDIV",
+    "VAND",
+    "VOR",
+    "VXOR",
+    "VSHL",
+    "VSHR",
+    "VSAR",
+}
+_VECTOR_MEMORY = {"VLOAD", "VSTORE"}
+_VECTOR_LANE = {"VEXTRACT", "VINSERT"}
 _ALL_MNEMONICS = (
-    _TWO_REGISTER | _THREE_REGISTER | _MEMORY | _BRANCH | {"LI", "LUI", "ADDI", "JMP", "HALT"}
+    _TWO_REGISTER
+    | _THREE_REGISTER
+    | _MEMORY
+    | _BRANCH
+    | _VECTOR_TWO_REGISTER
+    | _VECTOR_THREE_REGISTER
+    | _VECTOR_MEMORY
+    | _VECTOR_LANE
+    | {"LI", "LUI", "ADDI", "JMP", "HALT", "VLI", "VBCAST"}
 )
 
 
@@ -105,6 +130,23 @@ def _parse_register(token: str, line: int) -> int:
     if index >= 16:
         raise AssemblerError(f"register index out of range: {token}", line)
     return index
+
+
+def _parse_vregister(token: str, line: int) -> int:
+    match = _VECTOR_REGISTER_RE.fullmatch(token.strip())
+    if match is None:
+        raise AssemblerError(f"invalid vector register '{token}'", line)
+    index = int(match.group(1))
+    if index >= 16:
+        raise AssemblerError(f"vector register index out of range: {token}", line)
+    return index
+
+
+def _parse_lane(token: str, line: int) -> int:
+    lane = _parse_int(token, line)
+    if not 0 <= lane < LANE_COUNT:
+        raise AssemblerError(f"lane index {lane} out of range (expected 0..{LANE_COUNT - 1})", line)
+    return lane
 
 
 def _parse_memory_operand(token: str, line: int) -> tuple[int, int]:
@@ -312,6 +354,53 @@ class Assembler:
             return _make_instruction(
                 Instruction(Opcode[mnemonic], rd=rd, rs1=base, imm=offset), line
             )
+
+        if mnemonic == "VLI":
+            self._expect(operands, 2, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            imm = _parse_int(operands[1], line)
+            return _make_instruction(Instruction(Opcode.VLI, rd=vd, imm=imm), line)
+
+        if mnemonic == "VBCAST":
+            self._expect(operands, 2, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            rs1 = _parse_register(operands[1], line)
+            return _make_instruction(Instruction(Opcode.VBCAST, rd=vd, rs1=rs1), line)
+
+        if mnemonic in _VECTOR_TWO_REGISTER:
+            self._expect(operands, 2, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            vs1 = _parse_vregister(operands[1], line)
+            return _make_instruction(Instruction(Opcode[mnemonic], rd=vd, rs1=vs1), line)
+
+        if mnemonic in _VECTOR_THREE_REGISTER:
+            self._expect(operands, 3, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            vs1 = _parse_vregister(operands[1], line)
+            vs2 = _parse_vregister(operands[2], line)
+            return _make_instruction(Instruction(Opcode[mnemonic], rd=vd, rs1=vs1, rs2=vs2), line)
+
+        if mnemonic in _VECTOR_MEMORY:
+            self._expect(operands, 2, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            base, offset = _parse_memory_operand(operands[1], line)
+            return _make_instruction(
+                Instruction(Opcode[mnemonic], rd=vd, rs1=base, imm=offset), line
+            )
+
+        if mnemonic == "VEXTRACT":
+            self._expect(operands, 3, mnemonic, line)
+            rd = _parse_register(operands[0], line)
+            vs1 = _parse_vregister(operands[1], line)
+            lane = _parse_lane(operands[2], line)
+            return _make_instruction(Instruction(Opcode.VEXTRACT, rd=rd, rs1=vs1, rs2=lane), line)
+
+        if mnemonic == "VINSERT":
+            self._expect(operands, 3, mnemonic, line)
+            vd = _parse_vregister(operands[0], line)
+            rs1 = _parse_register(operands[1], line)
+            lane = _parse_lane(operands[2], line)
+            return _make_instruction(Instruction(Opcode.VINSERT, rd=vd, rs1=rs1, rs2=lane), line)
 
         if mnemonic == "JMP":
             self._expect(operands, 1, mnemonic, line)

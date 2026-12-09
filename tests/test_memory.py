@@ -87,3 +87,34 @@ def test_reset_clears_memory() -> None:
     memory.write_u32(0, 42)
     memory.reset()
     assert memory.read_u32(0) == 0
+
+
+def test_vector_read_write_is_little_endian() -> None:
+    memory = Memory()
+    memory.write_u32x4(0x20, [0x1122_3344, 0x5566_7788, 9, 10])
+    assert memory.read_u32x4(0x20) == (0x1122_3344, 0x5566_7788, 9, 10)
+    assert memory.read_u32(0x20) == 0x1122_3344
+    assert memory.read_u32(0x24) == 0x5566_7788
+    assert memory.read_u8(0x20) == 0x44
+
+
+def test_vector_access_requires_16_byte_alignment() -> None:
+    memory = Memory()
+    with pytest.raises(UnalignedAccessError):
+        memory.read_u32x4(8)
+    with pytest.raises(UnalignedAccessError):
+        memory.write_u32x4(4, [1, 2, 3, 4])
+
+
+def test_vector_access_must_fit_in_memory() -> None:
+    memory = Memory()
+    with pytest.raises(AddressOutOfRangeError):
+        memory.read_u32x4(MEMORY_SIZE)
+    with pytest.raises(AddressOutOfRangeError):
+        memory.write_u32x4(MEMORY_SIZE, [1, 2, 3, 4])
+
+
+def test_vector_write_requires_four_lanes() -> None:
+    memory = Memory()
+    with pytest.raises(ValueError):
+        memory.write_u32x4(0, [1, 2, 3])

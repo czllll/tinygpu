@@ -1,26 +1,33 @@
-# TinyGPU v0.1
+# TinyGPU v0.2
 
 TinyGPU is a from-scratch GPGPU project with its own ISA, execution model,
-register file, memory subsystem, assembler, and runtime API. **v0.1 is a
+register file, memory subsystem, assembler, and runtime API. **v0.2 is a
 software functional simulator written in Python** that executes TinyGPU
 assembly instruction by instruction.
 
-The goal is not a matrix-multiplication demo: v0.1 establishes the
+v0.1 established the scalar machine. v0.2 adds a 4-lane SIMD vector unit while
+keeping the scalar ISA and v0.1 programs fully compatible.
+
+The goal is not a matrix-multiplication demo: the simulator establishes the
 architectural contract that later versions will implement in SystemVerilog and
 FPGA hardware, and eventually use to run Transformer inference.
 
 ## Features
 
 - Custom 32-bit fixed-width ISA with R/I/M/B/N instruction formats.
-- 16 × 32-bit registers, with `R0` hard-wired to zero.
+- 16 × 32-bit scalar registers, with `R0` hard-wired to zero.
+- v0.2 SIMD: 16 × 128-bit vector registers, four 32-bit lanes each.
+- Vector arithmetic, logic, shifts, broadcasts, lane extract/insert, and
+  128-bit vector loads/stores.
 - 64 KiB byte-addressable little-endian memory with alignment checks.
-- 32-bit ALU: arithmetic, logic, shifts, signed division.
+- 32-bit scalar ALU plus lane-wise vector ALU operations.
 - Sequential fetch → decode → execute core with PC, branches, HALT.
-- Two-pass assembler with labels, comments, decimal/hex immediates, and memory
-  operand syntax.
+- Two-pass assembler with labels, comments, decimal/hex immediates, scalar and
+  vector register syntax.
 - Structured `Instruction` objects and round-trip binary encoding/decoding.
 - Public `TinyGPU` facade, execution trace, memory access log, and dumps.
-- 125 automated pytest tests covering every module and three complete programs.
+- 189 automated pytest tests covering every module and complete scalar/SIMD
+  programs.
 
 ## Architecture
 
@@ -39,12 +46,12 @@ FPGA hardware, and eventually use to run Transformer inference.
 |   Program Counter --> Fetch --> Decode --> Control Unit     |
 |                                             |       |       |
 |                                             v       v       |
-|                                          ALU    Memory      |
+|                                          ALU    Vector ALU  |
 |                                             |       |       |
-|                                             v       |       |
-|                                      Register File  |       |
-|                                        (16 x 32)    |       |
-|                                             |       |       |
+|                                             v       v       |
+|                                      Register File  Vector  |
+|                                        (16 x 32)    File    |
+|                                             |      (16x128)|
 |                                             +--> Memory (64 KiB)
 +-------------------------------------------------------------+
                                    |
@@ -127,6 +134,26 @@ gpu.step()
 print(gpu.halted)  # True
 ```
 
+### SIMD example
+
+```python
+gpu = TinyGPU()
+gpu.load_assembly("""
+VLI V1, 10
+VLI V2, 20
+VADD V3, V1, V2
+VSTORE V3, [R0]
+VEXTRACT R1, V3, 0
+HALT
+""")
+gpu.run()
+print(gpu.read_vector("V3"))  # (30, 30, 30, 30)
+print(gpu.read_register("R1"))  # 30
+```
+
+Vector memory instructions are 128-bit (four words) and require 16-byte
+alignment. See [`docs/simd.md`](docs/simd.md) for the full SIMD specification.
+
 ### Debug trace
 
 ```python
@@ -162,6 +189,13 @@ gpu.run(debug=True)  # print trace and state
 
 gpu.read_register("R1")
 gpu.write_register("R1", 100)
+
+gpu.read_vector("V1")  # (lane0, lane1, lane2, lane3)
+gpu.read_vector_lane("V1", 2)
+gpu.write_vector("V1", [1, 2, 3, 4])
+gpu.write_vector("V1", 7)  # broadcast to all lanes
+gpu.write_vector_lane("V1", 2, 99)
+
 gpu.read_memory(address)  # 32-bit read by default
 gpu.write_memory(address, value)
 gpu.read_memory(address, size=1)  # byte read
@@ -170,13 +204,14 @@ gpu.read_memory_bytes(address, length)
 gpu.write_memory_bytes(address, data)
 
 gpu.dump_registers(nonzero_only=True)
+gpu.dump_vectors(nonzero_only=True)
 gpu.dump_memory(start=0, length=64)
 gpu.dump_trace()
 gpu.dump_state()
 
-gpu.reset()  # clear registers and memory, keep program
+gpu.reset()  # clear registers, vectors, and memory; keep program
 gpu.reset(clear_program=True)
-gpu.restart()  # rewind PC, keep registers/memory/program
+gpu.restart()  # rewind PC, keep registers/vectors/memory/program
 ```
 
 ## Instruction set
@@ -188,6 +223,10 @@ gpu.restart()  # rewind PC, keep registers/memory/program
 | Logic | `AND`, `OR`, `XOR`, `NOT`, `SHL`, `SHR`, `SAR` |
 | Memory | `LOAD`, `STORE` |
 | Control flow | `JMP`, `BEQ`, `BNE`, `HALT` |
+| SIMD movement | `VMOV`, `VLI`, `VBCAST`, `VEXTRACT`, `VINSERT` |
+| SIMD arithmetic | `VADD`, `VSUB`, `VMUL`, `VDIV` |
+| SIMD logic | `VAND`, `VOR`, `VXOR`, `VNOT`, `VSHL`, `VSHR`, `VSAR` |
+| SIMD memory | `VLOAD`, `VSTORE` |
 
 Instruction word layout:
 
@@ -200,6 +239,7 @@ N-Type  opcode[31:26] reserved[25:0]
 ```
 
 Full specification: [`docs/isa.md`](docs/isa.md).
+SIMD specification: [`docs/simd.md`](docs/simd.md).
 Per-instruction details: [`docs/instruction_reference.md`](docs/instruction_reference.md).
 
 Notes:
@@ -208,8 +248,12 @@ Notes:
 - PC is an instruction index; branch offsets are relative to the next
   instruction.
 - `LOAD`/`STORE` support aligned 32-bit accesses only.
+- `VLOAD`/`VSTORE` transfer four words (128 bits) and require 16-byte
+  alignment.
 - `LI` values outside 18 signed bits are expanded by the assembler into
   `LUI` + `ADDI`, so any 32-bit constant can be loaded.
+- Vector register `V0` is an ordinary register; only scalar `R0` is
+  hard-wired to zero.
 
 ## Example programs
 
@@ -221,12 +265,14 @@ Notes:
 | `arithmetic.asm` | `R3 = 30`, `R4 = 600` |
 | `loop.asm` | `R1 = 5050` (sum 1…100) |
 | `memory.asm` | `R6 = 66` (store/load 11, 22, 33) |
+| `simd.asm` | `V4 = [600 × 4]`, `R6 = 2400` |
 
 Run one from the command line:
 
 ```bash
 python scripts/run_example.py examples/arithmetic.asm
 python scripts/run_example.py examples/loop.asm --debug
+python scripts/run_example.py examples/simd.asm
 ```
 
 Example: loop sum
@@ -251,13 +297,13 @@ pytest
 Current result:
 
 ```text
-125 passed
+189 passed
 ```
 
-The suite covers the ALU, register file, memory, instruction encoding and
-decoding, assembler, core behaviour, and three end-to-end programs. All
-results are produced by executing TinyGPU instructions; no test bypasses the
-core by computing an expected answer in Python.
+The suite covers the ALU, scalar and vector register files, memory, instruction
+encoding and decoding, assembler, core behaviour, and end-to-end scalar and
+SIMD programs. All results are produced by executing TinyGPU instructions; no
+test bypasses the core by computing an expected answer in Python.
 
 Lint and format:
 
@@ -277,6 +323,7 @@ tinygpu/
 ├── docs/
 │   ├── architecture.md
 │   ├── isa.md
+│   ├── simd.md
 │   ├── instruction_reference.md
 │   └── design_decisions.md
 ├── simulator/
@@ -285,6 +332,7 @@ tinygpu/
 │       ├── gpu.py
 │       ├── alu.py
 │       ├── registers.py
+│       ├── vector.py
 │       ├── memory.py
 │       ├── instruction.py
 │       ├── assembler.py
@@ -293,6 +341,7 @@ tinygpu/
 ├── tests/
 │   ├── test_alu.py
 │   ├── test_registers.py
+│   ├── test_vector.py
 │   ├── test_memory.py
 │   ├── test_instruction.py
 │   ├── test_assembler.py
@@ -302,23 +351,28 @@ tinygpu/
 │   ├── hello_gpu.asm
 │   ├── arithmetic.asm
 │   ├── loop.asm
-│   └── memory.asm
+│   ├── memory.asm
+│   └── simd.asm
 └── scripts/
     └── run_example.py
 ```
 
-## Current limitations (v0.1)
+## Current limitations (v0.2)
 
-- One scalar execution core; no SIMD/SIMT, warps, or scheduling.
+- One execution core; SIMD has four lanes but there are no warps, lanes per
+  thread, or hardware scheduling.
 - No matrix engine, Tensor Core, or floating point (FP16/BF16/FP8).
 - No caches, pipelining, cycle-accurate timing, or performance model.
 - No instruction memory: programs are loaded as Python objects.
 - No CUDA compatibility, PyTorch backend, SGLang integration, or Transformer
   execution.
 - No SystemVerilog RTL, FPGA bitstream, DDR controller, or PCIe driver.
-- Data memory is 64 KiB; only aligned 32-bit loads/stores are supported.
+- Data memory is 64 KiB; scalar accesses are aligned 32-bit, vector accesses
+  are aligned 128-bit.
+- SIMD has no vector compare/branch or horizontal reduction instructions;
+  scalar control flow and `VEXTRACT` handle those cases.
 
-These are intentionally out of scope for v0.1. See
+These are intentionally out of scope for v0.2. See
 [`docs/design_decisions.md`](docs/design_decisions.md) for every architectural
 choice and the alternatives considered.
 
@@ -327,7 +381,7 @@ choice and the alternatives considered.
 | Version | Goal |
 | --- | --- |
 | v0.1 | Single-core functional simulator |
-| v0.2 | SIMD / vector execution |
+| v0.2 | SIMD / vector execution (implemented) |
 | v0.3 | Multiple execution units and parallel scheduling |
 | v0.4 | Matrix compute engine |
 | v0.5 | Cycle-accurate simulator |

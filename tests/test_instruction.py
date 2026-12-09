@@ -34,6 +34,24 @@ SAMPLES = [
     Instruction(Opcode.BEQ, rs1=1, rs2=2, imm=7),
     Instruction(Opcode.BNE, rs1=3, rs2=4, imm=-7),
     Instruction(Opcode.HALT),
+    Instruction(Opcode.VMOV, rd=1, rs1=2),
+    Instruction(Opcode.VLI, rd=1, imm=-5),
+    Instruction(Opcode.VADD, rd=3, rs1=1, rs2=2),
+    Instruction(Opcode.VSUB, rd=4, rs1=5, rs2=6),
+    Instruction(Opcode.VMUL, rd=7, rs1=8, rs2=9),
+    Instruction(Opcode.VDIV, rd=10, rs1=11, rs2=12),
+    Instruction(Opcode.VAND, rd=1, rs1=2, rs2=3),
+    Instruction(Opcode.VOR, rd=4, rs1=5, rs2=6),
+    Instruction(Opcode.VXOR, rd=7, rs1=8, rs2=9),
+    Instruction(Opcode.VNOT, rd=1, rs1=2),
+    Instruction(Opcode.VSHL, rd=1, rs1=2, rs2=3),
+    Instruction(Opcode.VSHR, rd=4, rs1=5, rs2=6),
+    Instruction(Opcode.VSAR, rd=7, rs1=8, rs2=9),
+    Instruction(Opcode.VBCAST, rd=1, rs1=2),
+    Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=3),
+    Instruction(Opcode.VINSERT, rd=1, rs1=2, rs2=3),
+    Instruction(Opcode.VLOAD, rd=1, rs1=2, imm=16),
+    Instruction(Opcode.VSTORE, rd=3, rs1=4, imm=-16),
 ]
 
 
@@ -61,6 +79,10 @@ def test_format_assignment() -> None:
     assert Instruction(Opcode.LOAD, rd=1, rs1=2).format is Format.M
     assert Instruction(Opcode.BEQ, rs1=1, rs2=2, imm=1).format is Format.B
     assert Instruction(Opcode.HALT).format is Format.NONE
+    assert Instruction(Opcode.VADD, rd=1, rs1=2, rs2=3).format is Format.R
+    assert Instruction(Opcode.VLI, rd=1, imm=1).format is Format.I
+    assert Instruction(Opcode.VLOAD, rd=1, rs1=2).format is Format.M
+    assert Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=3).format is Format.R
 
 
 def test_known_encodings() -> None:
@@ -136,6 +158,27 @@ def test_reserved_bits_rejected() -> None:
         Instruction.decode(halt_word | 1)
 
 
+def test_lane_field_must_be_valid() -> None:
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=4)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VINSERT, rd=1, rs1=2, rs2=15)
+    with pytest.raises(IllegalInstructionError):
+        word = Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=3).encode()
+        Instruction.decode((word & ~(0xF << 14)) | (4 << 14))
+
+
+def test_vector_noncanonical_instructions_rejected() -> None:
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VMOV, rd=1, rs1=2, rs2=3)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VBCAST, rd=1, rs1=2, rs2=3)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VLI, rd=1, rs1=2, imm=1)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.VSTORE, rd=1, rs1=2, imm=1, rs2=3)
+
+
 def test_invalid_word_type_and_range() -> None:
     with pytest.raises(IllegalInstructionError):
         Instruction.decode(-1)
@@ -154,3 +197,12 @@ def test_format_instruction_text() -> None:
     assert str(Instruction(Opcode.STORE, rd=3, rs1=1, imm=-4)) == "STORE R3, [R1 - 4]"
     assert str(Instruction(Opcode.HALT)) == "HALT"
     assert format_instruction(Instruction(Opcode.BEQ, rs1=1, rs2=2, imm=3)) == "BEQ R1, R2, 3"
+    assert str(Instruction(Opcode.VADD, rd=3, rs1=1, rs2=2)) == "VADD V3, V1, V2"
+    assert str(Instruction(Opcode.VLI, rd=1, imm=10)) == "VLI V1, 10"
+    assert str(Instruction(Opcode.VLOAD, rd=1, rs1=2, imm=16)) == "VLOAD V1, [R2 + 16]"
+    assert str(Instruction(Opcode.VSTORE, rd=1, rs1=2, imm=-16)) == "VSTORE V1, [R2 - 16]"
+    assert str(Instruction(Opcode.VBCAST, rd=1, rs1=2)) == "VBCAST V1, R2"
+    assert str(Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=3)) == "VEXTRACT R1, V2, 3"
+    assert str(Instruction(Opcode.VINSERT, rd=1, rs1=2, rs2=3)) == "VINSERT V1, R2, 3"
+    assert str(Instruction(Opcode.VMOV, rd=1, rs1=2)) == "VMOV V1, V2"
+    assert str(Instruction(Opcode.VNOT, rd=1, rs1=2)) == "VNOT V1, V2"

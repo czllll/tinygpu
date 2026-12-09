@@ -233,6 +233,73 @@ def test_large_32bit_immediates() -> None:
     assert len(gpu.program) == 6
 
 
+def test_simd_vector_program() -> None:
+    gpu = TinyGPU()
+    gpu.load_assembly(
+        """
+        LI R1, 0
+        VLI V1, 10
+        VLI V2, 20
+        VADD V3, V1, V2
+        VMUL V4, V3, V2
+        VSTORE V4, [R1]
+        VLOAD V5, [R1]
+        VEXTRACT R2, V5, 0
+        VEXTRACT R3, V5, 1
+        VEXTRACT R4, V5, 2
+        VEXTRACT R5, V5, 3
+        ADD R6, R2, R3
+        ADD R6, R6, R4
+        ADD R6, R6, R5
+        HALT
+        """
+    )
+    gpu.run()
+    assert gpu.read_vector("V3") == (30, 30, 30, 30)
+    assert gpu.read_vector("V4") == (600, 600, 600, 600)
+    assert gpu.read_vector("V5") == (600, 600, 600, 600)
+    assert gpu.read_memory(0) == 600
+    assert gpu.read_memory(4) == 600
+    assert gpu.read_memory(8) == 600
+    assert gpu.read_memory(12) == 600
+    assert gpu.read_register("R6") == 2400
+    assert len(gpu.memory_log) == 8
+
+
+def test_vector_public_api() -> None:
+    gpu = TinyGPU()
+    gpu.write_vector("V1", [1, 2, 3, 4])
+    assert gpu.read_vector("V1") == (1, 2, 3, 4)
+    assert gpu.read_vector(1) == (1, 2, 3, 4)
+    assert gpu.read_vector("v1") == (1, 2, 3, 4)
+    assert gpu.read_vector_lane("V1", 2) == 3
+
+    gpu.write_vector_lane("V1", 2, 99)
+    assert gpu.read_vector("V1") == (1, 2, 99, 4)
+
+    gpu.write_vector("V2", 7)
+    assert gpu.read_vector("V2") == (7, 7, 7, 7)
+
+    dump = gpu.dump_vectors(nonzero_only=True)
+    assert "V1 = [1, 2, 99, 4]" in dump
+    assert "V2 = [7, 7, 7, 7]" in dump
+    assert "V0" not in dump
+
+    gpu.reset()
+    assert gpu.read_vector("V1") == (0, 0, 0, 0)
+    assert gpu.dump_vectors(nonzero_only=True) == ""
+
+
+def test_vector_debug_output(capsys: pytest.CaptureFixture[str]) -> None:
+    gpu = TinyGPU()
+    gpu.load_assembly("VLI V1, 3\nHALT")
+    gpu.run(debug=True)
+    out = capsys.readouterr().out
+    assert "[0000] VLI V1, 3" in out
+    assert "Vectors:" in out
+    assert "V1 = [3, 3, 3, 3]" in out
+
+
 def test_results_are_produced_by_instruction_execution() -> None:
     # A deliberately indirect computation: 7 * 9 - 3 must come from the ISA,
     # not from Python evaluating the expected value.

@@ -16,6 +16,13 @@ from .assembler import Assembler
 from .core import DEFAULT_MAX_STEPS, Core, MemoryAccess, TraceEntry
 from .instruction import Instruction
 from .registers import REGISTER_COUNT, validate_index
+from .vector import (
+    LANE_COUNT,
+    VECTOR_COUNT,
+    VectorValue,
+    validate_lane,
+    validate_vector_index,
+)
 
 
 def _register_index(register: str | int) -> int:
@@ -34,6 +41,24 @@ def _register_index(register: str | int) -> int:
     else:
         raise TypeError(f"register must be a name or int, got {register!r}")
     return validate_index(index)
+
+
+def _vector_index(register: str | int) -> int:
+    """Accept ``3``, ``"V3"``, or ``"v3"`` and return a vector index."""
+
+    if isinstance(register, str):
+        text = register.strip()
+        if len(text) >= 2 and text[0] in "Vv":
+            text = text[1:]
+        try:
+            index = int(text, 10)
+        except ValueError as exc:
+            raise ValueError(f"invalid vector register name '{register}'") from exc
+    elif isinstance(register, int) and not isinstance(register, bool):
+        index = register
+    else:
+        raise TypeError(f"vector register must be a name or int, got {register!r}")
+    return validate_vector_index(index)
 
 
 class TinyGPU:
@@ -101,7 +126,7 @@ class TinyGPU:
         return executed
 
     def reset(self, clear_program: bool = False) -> None:
-        """Clear registers and memory and rewind the PC.
+        """Clear registers, vectors, and memory and rewind the PC.
 
         The loaded program is preserved unless ``clear_program=True``.
         """
@@ -125,6 +150,34 @@ class TinyGPU:
         """Write a 32-bit value to a register.  Writes to R0 are ignored."""
 
         self._core.registers.write(_register_index(register), value)
+
+    def read_vector(self, register: str | int) -> VectorValue:
+        """Read all four 32-bit lanes of a vector register."""
+
+        return self._core.vectors.read(_vector_index(register))
+
+    def read_vector_lane(self, register: str | int, lane: int) -> int:
+        """Read one lane of a vector register."""
+
+        return self._core.vectors.read_lane(_vector_index(register), validate_lane(lane))
+
+    def write_vector(self, register: str | int, values: Sequence[int] | int) -> None:
+        """Write a vector register.
+
+        A sequence must contain exactly four lane values.  A single integer is
+        broadcast to all four lanes.
+        """
+
+        index = _vector_index(register)
+        if isinstance(values, int) and not isinstance(values, bool):
+            self._core.vectors.broadcast(index, values)
+        else:
+            self._core.vectors.write(index, values)
+
+    def write_vector_lane(self, register: str | int, lane: int, value: int) -> None:
+        """Write one lane of a vector register and preserve the others."""
+
+        self._core.vectors.write_lane(_vector_index(register), validate_lane(lane), value)
 
     def read_memory(self, address: int, size: int = 4) -> int:
         """Read 1 or 4 bytes from memory (little-endian for ``size=4``)."""
@@ -196,6 +249,16 @@ class TinyGPU:
             lines.append(f"R{index} = {value} (0x{value:08X})")
         return "\n".join(lines)
 
+    def dump_vectors(self, nonzero_only: bool = False) -> str:
+        """Return a formatted vector register dump."""
+
+        lines: list[str] = []
+        for index, lanes in self._core.snapshot_vectors(nonzero_only=nonzero_only).items():
+            lane_text = ", ".join(str(value) for value in lanes)
+            hex_text = ", ".join(f"0x{value:08X}" for value in lanes)
+            lines.append(f"V{index} = [{lane_text}] ({hex_text})")
+        return "\n".join(lines)
+
     def dump_memory(self, start: int = 0, length: int = 64) -> str:
         """Return a hex dump of ``length`` bytes starting at ``start``."""
 
@@ -219,13 +282,17 @@ class TinyGPU:
         pc = f"0x{self.pc:04X}"
         instruction = self.current_instruction
         current = str(instruction) if instruction is not None else "<none>"
-        return (
-            f"PC = {pc} ({self.pc})\n"
-            f"Halted = {self.halted}\n"
-            f"Steps = {self.step_count}\n"
-            f"Current instruction = {current}\n"
-            f"Registers:\n{self.dump_registers(nonzero_only=True)}"
-        )
+        parts = [
+            f"PC = {pc} ({self.pc})",
+            f"Halted = {self.halted}",
+            f"Steps = {self.step_count}",
+            f"Current instruction = {current}",
+            f"Registers:\n{self.dump_registers(nonzero_only=True)}",
+        ]
+        vector_dump = self.dump_vectors(nonzero_only=True)
+        if vector_dump:
+            parts.append(f"Vectors:\n{vector_dump}")
+        return "\n".join(parts)
 
     def dump_trace(self) -> str:
         """Return the execution trace as text."""
@@ -250,6 +317,13 @@ class TinyGPU:
             signed = to_signed(value)
             signed_text = f" (signed {signed})" if signed < 0 else ""
             print(f"R{index} = {value}{signed_text}")
+        vector_snapshot = self._core.snapshot_vectors(nonzero_only=True)
+        if vector_snapshot:
+            print()
+            print("Vectors:")
+            for index, lanes in vector_snapshot.items():
+                lane_text = ", ".join(str(value) for value in lanes)
+                print(f"V{index} = [{lane_text}]")
 
 
-__all__ = ["TinyGPU", "REGISTER_COUNT"]
+__all__ = ["TinyGPU", "REGISTER_COUNT", "VECTOR_COUNT", "LANE_COUNT"]
