@@ -1,9 +1,10 @@
-# TinyGPU v0.2 ISA Specification
+# TinyGPU v0.3 ISA Specification
 
-This document is the normative description of the TinyGPU v0.2 instruction
-set: the v0.1 scalar ISA plus the SIMD vector extension. The Python simulator
-in `simulator/tinygpu/` implements this specification and is intended to be the
-behavioural reference for a future SystemVerilog implementation.
+This document is the normative description of the TinyGPU v0.3 instruction
+set: the v0.1 scalar ISA, the v0.2 SIMD vector extension, and the v0.3
+multi-core control instructions. The Python simulator in `simulator/tinygpu/`
+implements this specification and is intended to be the behavioural reference
+for a future SystemVerilog implementation.
 
 ## 1. Machine model
 
@@ -21,8 +22,10 @@ behavioural reference for a future SystemVerilog implementation.
 | Vector lanes | 4 × 32 bit per register |
 | Word accesses | 32 bit, 4-byte aligned |
 | Vector accesses | 128 bit, 16-byte aligned |
-| Execution cores | 1 |
-| Execution order | Sequential, in program order |
+| Execution cores | Configurable per machine (default 4) |
+| Memory sharing | All cores share one 64 KiB data memory |
+| Program model | SPMD: every core runs the same program |
+| Execution order | Deterministic scheduler; ascending core id per cycle |
 | Program counter | Index of the current instruction (not a byte address) |
 
 All arithmetic results are reduced modulo 2³². Signed values use 32-bit
@@ -136,6 +139,8 @@ canonical instruction. The decoder rejects non-zero reserved bits.
 | 0x25 | `VINSERT` | R | insert a scalar register into one vector lane |
 | 0x26 | `VLOAD` | M | load 128 bits into a vector register |
 | 0x27 | `VSTORE` | M | store 128 bits from a vector register |
+| 0x28 | `CSRR` | I | read a control/status register |
+| 0x29 | `BAR` | N | wait until all non-halted cores reach a barrier |
 
 Vector instructions reuse the scalar formats. `VEXTRACT` and `VINSERT` use the
 `rs2` field as a lane index (0–3). The full vector specification is in
@@ -238,6 +243,29 @@ HALT               halted = True; PC = PC + 1
   next fetch.
 - `HALT` is permanent: stepping a halted core raises `ExecutionHaltedError`.
 
+### Multi-core control
+
+```text
+CSRR Rd, CSR       R[Rd] = CSR value
+BAR                wait until every non-halted core reaches a barrier
+```
+
+`CSRR` supports two read-only selectors:
+
+| Value | Name | Meaning |
+| ---: | --- | --- |
+| 0 | `CORE_ID` | Index of the executing core (`0..core_count-1`) |
+| 1 | `CORE_COUNT` | Number of cores in the machine |
+
+Unknown selectors and non-zero `rs1` bits are invalid. The assembler also
+accepts `COREID` for `CORE_ID` and `NCORES` for `CORE_COUNT`.
+
+`BAR` has no fields. In a multi-core machine it sets a per-core waiting flag
+and leaves the PC on the barrier; the scheduler advances every waiting core
+past the barrier once all non-halted cores have arrived. A halted core counts
+as arrived. In a single-core machine `BAR` is a no-op. See
+[`scheduling.md`](scheduling.md) for the complete scheduler contract.
+
 ## 5. Encoding
 
 A word is assembled as:
@@ -268,6 +296,8 @@ Encoding examples:
 | `LOAD R3, [R1 + 4]` | `0x3CC40004` |
 | `BEQ R1, R2, 3` | `0x48480003` |
 | `HALT` | `0x50000000` |
+| `CSRR R1, CORE_ID` | `0xA0400000` |
+| `BAR` | `0xA4000000` |
 
 The decoder enforces the field constraints above. For every canonical
 instruction `i`, the simulator guarantees:
@@ -281,6 +311,7 @@ Instruction.decode(i.encode()) == i
 | Condition | Exception |
 | --- | --- |
 | Register index not in 0–15 | `RegisterIndexError` |
+| Core index outside the machine | `CoreIndexError` |
 | Vector index not in 0–15 | `VectorIndexError` |
 | Lane index not in 0–3 | `LaneIndexError` |
 | Address outside 64 KiB | `AddressOutOfRangeError` |
@@ -291,6 +322,7 @@ Instruction.decode(i.encode()) == i
 | Invalid/reserved instruction fields | `IllegalInstructionError` |
 | PC outside program | `ProgramCounterError` |
 | Step after `HALT` | `ExecutionHaltedError` |
+| Step a core waiting at `BAR` | `BarrierWaitError` |
 | `run()` budget exhausted | `MaxStepsExceededError` |
 
 ## 7. Assembly syntax
@@ -313,6 +345,10 @@ VLI     V1, 10
 VADD    V2, V1, V3
 VSTORE  V2, [R1 + 16]
 VEXTRACT R5, V2, 3
+
+CSRR    R1, CORE_ID
+CSRR    R2, NCORES
+BAR
 ```
 
 Immediates accept decimal and hexadecimal, with an optional sign. Scalar

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tinygpu import TinyGPU
+from tinygpu import Machine, TinyGPU
 from tinygpu.exceptions import ExecutionHaltedError
 from tinygpu.instruction import Opcode
 
@@ -316,3 +316,67 @@ def test_results_are_produced_by_instruction_execution() -> None:
     gpu.run()
     assert gpu.read_register("R4") == 60
     assert gpu.step_count == 5
+
+
+def test_multicore_spmd_program() -> None:
+    machine = Machine(core_count=4)
+    machine.load_assembly(
+        """
+        CSRR R1, CORE_ID
+        CSRR R2, NCORES
+        LI R3, 4
+        SHL R4, R1, R3
+        VBCAST V1, R1
+        VLI V2, 100
+        VADD V1, V1, V2
+        VSTORE V1, [R4]
+        HALT
+        """
+    )
+    assert machine.run() == 9
+    assert machine.core_count == 4
+    for core_id in range(4):
+        value = 100 + core_id
+        assert machine.read_register(core_id, "R1") == core_id
+        assert machine.read_register(core_id, "R2") == 4
+        assert machine.read_vector(core_id, "V1") == (value,) * 4
+        assert machine.read_memory(core_id * 16) == value
+    assert len(machine.trace) == 36
+    assert len(machine.memory_log) == 16
+    assert machine.trace[0].core_id == 0
+    assert machine.trace[1].core_id == 1
+    assert machine.trace[1].cycle == 0
+
+
+def test_multicore_barrier_orders_shared_memory() -> None:
+    machine = Machine(core_count=2)
+    machine.load_assembly(
+        """
+        CSRR R1, CORE_ID
+        BEQ R1, R0, slow
+        LI R5, 0
+        BAR
+        LOAD R6, [R5]
+        JMP done
+        slow:
+        LI R5, 0
+        LI R7, 0xAA
+        STORE R7, [R5]
+        BAR
+        done:
+        HALT
+        """
+    )
+    machine.run()
+    assert machine.read_memory(0) == 0xAA
+    assert machine.read_register(0, "R6") == 0
+    assert machine.read_register(1, "R6") == 0xAA
+
+
+def test_single_core_facade_control_instructions() -> None:
+    gpu = TinyGPU()
+    gpu.load_assembly("CSRR R1, CORE_ID\nCSRR R2, NCORES\nBAR\nHALT")
+    assert gpu.run() == 4
+    assert gpu.read_register("R1") == 0
+    assert gpu.read_register("R2") == 1
+    assert gpu.halted is True

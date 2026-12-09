@@ -40,6 +40,14 @@ class UnalignedAccessError(MemoryError_):
     """Raised when a 32-bit access is not 4-byte aligned."""
 
 
+class CoreIndexError(TinyGPUError):
+    """Raised when a core index is outside the machine configuration."""
+
+
+class BarrierWaitError(TinyGPUError):
+    """Raised when a core waiting at ``BAR`` is stepped directly."""
+
+
 class DivideByZeroError(TinyGPUError):
     """Raised by the ALU for a division by zero."""
 

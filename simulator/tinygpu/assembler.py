@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .exceptions import AssemblerError, IllegalInstructionError
-from .instruction import IMMEDIATE_MAX, IMMEDIATE_MIN, Instruction, Opcode
+from .instruction import CSR, IMMEDIATE_MAX, IMMEDIATE_MIN, Instruction, Opcode
 from .vector import LANE_COUNT
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
@@ -65,6 +65,7 @@ _VECTOR_THREE_REGISTER = {
 }
 _VECTOR_MEMORY = {"VLOAD", "VSTORE"}
 _VECTOR_LANE = {"VEXTRACT", "VINSERT"}
+_CONTROL = {"CSRR", "BAR"}
 _ALL_MNEMONICS = (
     _TWO_REGISTER
     | _THREE_REGISTER
@@ -74,8 +75,16 @@ _ALL_MNEMONICS = (
     | _VECTOR_THREE_REGISTER
     | _VECTOR_MEMORY
     | _VECTOR_LANE
+    | _CONTROL
     | {"LI", "LUI", "ADDI", "JMP", "HALT", "VLI", "VBCAST"}
 )
+
+_CSR_NAMES = {
+    "CORE_ID": CSR.CORE_ID,
+    "COREID": CSR.CORE_ID,
+    "CORE_COUNT": CSR.CORE_COUNT,
+    "NCORES": CSR.CORE_COUNT,
+}
 
 
 @dataclass(slots=True)
@@ -140,6 +149,19 @@ def _parse_vregister(token: str, line: int) -> int:
     if index >= 16:
         raise AssemblerError(f"vector register index out of range: {token}", line)
     return index
+
+
+def _parse_csr(token: str, line: int) -> int:
+    text = token.strip().upper()
+    if text in _CSR_NAMES:
+        return int(_CSR_NAMES[text])
+    try:
+        value = int(text, 0)
+    except ValueError as exc:
+        raise AssemblerError(f"unknown control register '{token}'", line) from exc
+    if value not in {int(member) for member in CSR}:
+        raise AssemblerError(f"unknown control register '{token}'", line)
+    return value
 
 
 def _parse_lane(token: str, line: int) -> int:
@@ -317,9 +339,15 @@ class Assembler:
         mnemonic = raw.mnemonic
         operands = raw.operands
 
-        if mnemonic == "HALT":
+        if mnemonic in ("HALT", "BAR"):
             self._expect(operands, 0, mnemonic, line)
-            return _make_instruction(Instruction(Opcode.HALT), line)
+            return _make_instruction(Instruction(Opcode[mnemonic]), line)
+
+        if mnemonic == "CSRR":
+            self._expect(operands, 2, mnemonic, line)
+            rd = _parse_register(operands[0], line)
+            csr = _parse_csr(operands[1], line)
+            return _make_instruction(Instruction(Opcode.CSRR, rd=rd, imm=csr), line)
 
         if mnemonic in _TWO_REGISTER:
             self._expect(operands, 2, mnemonic, line)

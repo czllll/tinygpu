@@ -1,4 +1,4 @@
-"""TinyGPU v0.1 — software functional simulator for a custom GPGPU ISA."""
+"""TinyGPU v0.3 — multi-core scalar + SIMD functional simulator."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from .core import Core, MemoryAccess, TraceEntry
 from .exceptions import (
     AddressOutOfRangeError,
     AssemblerError,
+    BarrierWaitError,
+    CoreIndexError,
     DivideByZeroError,
     EmptyProgramError,
     ExecutionHaltedError,
@@ -23,19 +25,23 @@ from .exceptions import (
     VectorIndexError,
 )
 from .gpu import TinyGPU
-from .instruction import Format, Instruction, Opcode, format_instruction
+from .instruction import CSR, Format, Instruction, Opcode, format_instruction
+from .machine import Machine, MachineMemoryAccess, MachineTraceEntry
 from .memory import MEMORY_SIZE, Memory
 from .registers import REGISTER_COUNT, RegisterFile
 from .vector import LANE_COUNT, VECTOR_COUNT, VectorRegisterFile, VectorValue
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ALU",
     "AddressOutOfRangeError",
     "Assembler",
     "AssemblerError",
+    "BarrierWaitError",
+    "CSR",
     "Core",
+    "CoreIndexError",
     "DivideByZeroError",
     "EmptyProgramError",
     "ExecutionHaltedError",
@@ -45,6 +51,9 @@ __all__ = [
     "Instruction",
     "LANE_COUNT",
     "LaneIndexError",
+    "Machine",
+    "MachineMemoryAccess",
+    "MachineTraceEntry",
     "MEMORY_SIZE",
     "MaxStepsExceededError",
     "Memory",

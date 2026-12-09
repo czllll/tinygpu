@@ -1,7 +1,8 @@
 # TinyGPU v0.2 SIMD Extension
 
 v0.2 adds a four-lane SIMD vector unit without changing the scalar ISA. Every
-v0.1 program continues to execute exactly as before.
+v0.1 program continues to execute exactly as before. In v0.3 every execution
+core has its own private vector register file; SIMD itself is unchanged.
 
 This document is the normative specification for the vector extension. The
 base scalar ISA remains defined in [`isa.md`](isa.md).

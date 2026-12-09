@@ -1,12 +1,14 @@
-# TinyGPU v0.2
+# TinyGPU v0.3
 
 TinyGPU is a from-scratch GPGPU project with its own ISA, execution model,
-register file, memory subsystem, assembler, and runtime API. **v0.2 is a
+register file, memory subsystem, assembler, and runtime API. **v0.3 is a
 software functional simulator written in Python** that executes TinyGPU
 assembly instruction by instruction.
 
-v0.1 established the scalar machine. v0.2 adds a 4-lane SIMD vector unit while
-keeping the scalar ISA and v0.1 programs fully compatible.
+v0.1 established the scalar machine. v0.2 added a 4-lane SIMD vector unit.
+v0.3 adds multiple execution units, one shared memory, and a deterministic
+parallel scheduler with barriers, while keeping every earlier program
+compatible.
 
 The goal is not a matrix-multiplication demo: the simulator establishes the
 architectural contract that later versions will implement in SystemVerilog and
@@ -25,9 +27,14 @@ FPGA hardware, and eventually use to run Transformer inference.
 - Two-pass assembler with labels, comments, decimal/hex immediates, scalar and
   vector register syntax.
 - Structured `Instruction` objects and round-trip binary encoding/decoding.
-- Public `TinyGPU` facade, execution trace, memory access log, and dumps.
-- 189 automated pytest tests covering every module and complete scalar/SIMD
-  programs.
+- v0.3 multi-core `Machine` with a configurable number of execution units,
+  shared 64 KiB memory, and SPMD program loading.
+- Deterministic parallel scheduler: one instruction per runnable core per
+  cycle, with `BAR` synchronization and `CSRR` core-id/core-count access.
+- Public `TinyGPU` (single-core) and `Machine` (multi-core) facades, execution
+  traces, memory access logs, and dumps.
+- 238 automated pytest tests covering every module and complete scalar, SIMD,
+  and multi-core programs.
 
 ## Architecture
 
@@ -40,23 +47,25 @@ FPGA hardware, and eventually use to run Transformer inference.
                           +----------------+
                                    |
                                    v
-+-------------------------------------------------------------+
-|                           Core                              |
-|                                                             |
-|   Program Counter --> Fetch --> Decode --> Control Unit     |
-|                                             |       |       |
-|                                             v       v       |
-|                                          ALU    Vector ALU  |
-|                                             |       |       |
-|                                             v       v       |
-|                                      Register File  Vector  |
-|                                        (16 x 32)    File    |
-|                                             |      (16x128)|
-|                                             +--> Memory (64 KiB)
-+-------------------------------------------------------------+
++---------------------------------------------------------------+
+|                           Machine                             |
+|                                                               |
+|        +---------------- Scheduler (per-cycle issue) ----------+   |
+|        |                                                   |   |
+|   +----v----+     +---------+     +---------+     +------+ |   |
+|   | Core 0  |     | Core 1  |     | Core 2  | ... |Core N| |   |
+|   | PC, ALU |     | PC, ALU |     | PC, ALU |     |      | |   |
+|   | R/V regs|     | R/V regs|     | R/V regs|     |      | |   |
+|   +----+----+     +----+----+     +----+----+     +--+---+ |   |
+|        |               |               |             |     |   |
+|        +---------------+---------------+-------------+     |   |
+|                                |                           |   |
+|                                v                           |   |
+|                     Shared Memory (64 KiB)                 |   |
++---------------------------------------------------------------+
                                    |
                                    v
-                         TinyGPU facade / Python API
+                    Machine API / single-core TinyGPU API
 ```
 
 See [`docs/architecture.md`](docs/architecture.md) for module boundaries and
@@ -154,6 +163,31 @@ print(gpu.read_register("R1"))  # 30
 Vector memory instructions are 128-bit (four words) and require 16-byte
 alignment. See [`docs/simd.md`](docs/simd.md) for the full SIMD specification.
 
+### Multi-core example
+
+```python
+from tinygpu import Machine
+
+machine = Machine(core_count=4)
+machine.load_assembly("""
+CSRR R1, CORE_ID
+LI R2, 16
+MUL R3, R1, R2
+VBCAST V1, R1
+VSTORE V1, [R3]
+HALT
+""")
+machine.run()
+
+for core_id in range(4):
+    print(core_id, machine.read_vector(core_id, "V1"), machine.read_memory(core_id * 16))
+```
+
+Every core runs the same program (SPMD) but has private scalar/vector
+registers. `CSRR` reads `CORE_ID` or `CORE_COUNT`; `BAR` synchronizes all
+non-halted cores. Scheduling is deterministic and documented in
+[`docs/scheduling.md`](docs/scheduling.md).
+
 ### Debug trace
 
 ```python
@@ -214,6 +248,40 @@ gpu.reset(clear_program=True)
 gpu.restart()  # rewind PC, keep registers/vectors/memory/program
 ```
 
+Multi-core `Machine` API:
+
+```python
+machine = Machine(core_count=4, max_cycles=10000)
+machine.load_assembly(source)  # SPMD: same program in every core
+machine.load_assembly_file(path)
+machine.load_program(instructions)  # Instruction objects or encoded words
+
+machine.run(max_cycles=10000)  # one scheduler call
+machine.run(debug=True)
+machine.step()  # one machine cycle, returns issue count
+
+machine.read_register(0, "R1")  # core id, register
+machine.write_register(0, "R1", 10)
+machine.read_vector(0, "V1")
+machine.read_vector_lane(0, "V1", 2)
+machine.write_vector(0, "V1", [1, 2, 3, 4])
+machine.write_vector(0, "V1", 7)  # broadcast
+machine.write_vector_lane(0, "V1", 2, 99)
+
+machine.read_memory(address)
+machine.write_memory(address, value)
+machine.read_memory_bytes(address, length)
+machine.write_memory_bytes(address, data)
+
+machine.dump_registers(0, nonzero_only=True)
+machine.dump_vectors(0, nonzero_only=True)
+machine.dump_trace()
+machine.dump_state()
+
+machine.reset()  # clear all cores and shared memory
+machine.restart()  # rewind all cores, keep state
+```
+
 ## Instruction set
 
 | Category | Instructions |
@@ -227,6 +295,7 @@ gpu.restart()  # rewind PC, keep registers/vectors/memory/program
 | SIMD arithmetic | `VADD`, `VSUB`, `VMUL`, `VDIV` |
 | SIMD logic | `VAND`, `VOR`, `VXOR`, `VNOT`, `VSHL`, `VSHR`, `VSAR` |
 | SIMD memory | `VLOAD`, `VSTORE` |
+| Multi-core control | `CSRR`, `BAR` |
 
 Instruction word layout:
 
@@ -240,6 +309,7 @@ N-Type  opcode[31:26] reserved[25:0]
 
 Full specification: [`docs/isa.md`](docs/isa.md).
 SIMD specification: [`docs/simd.md`](docs/simd.md).
+Scheduling model: [`docs/scheduling.md`](docs/scheduling.md).
 Per-instruction details: [`docs/instruction_reference.md`](docs/instruction_reference.md).
 
 Notes:
@@ -254,6 +324,9 @@ Notes:
   `LUI` + `ADDI`, so any 32-bit constant can be loaded.
 - Vector register `V0` is an ordinary register; only scalar `R0` is
   hard-wired to zero.
+- `CSRR Rd, CORE_ID` and `CSRR Rd, CORE_COUNT` expose the execution unit's
+  index and the machine configuration.
+- `BAR` waits until every non-halted core reaches a barrier.
 
 ## Example programs
 
@@ -266,6 +339,8 @@ Notes:
 | `loop.asm` | `R1 = 5050` (sum 1…100) |
 | `memory.asm` | `R6 = 66` (store/load 11, 22, 33) |
 | `simd.asm` | `V4 = [600 × 4]`, `R6 = 2400` |
+| `multicore.asm` | core *i* writes `100 + i` to address `i × 16` |
+| `barrier.asm` | fast cores read `0xAA` only after core 0 writes it |
 
 Run one from the command line:
 
@@ -273,6 +348,8 @@ Run one from the command line:
 python scripts/run_example.py examples/arithmetic.asm
 python scripts/run_example.py examples/loop.asm --debug
 python scripts/run_example.py examples/simd.asm
+python scripts/run_multicore.py
+python scripts/run_multicore.py examples/barrier.asm --cores 2 --debug
 ```
 
 Example: loop sum
@@ -297,13 +374,14 @@ pytest
 Current result:
 
 ```text
-189 passed
+238 passed
 ```
 
 The suite covers the ALU, scalar and vector register files, memory, instruction
-encoding and decoding, assembler, core behaviour, and end-to-end scalar and
-SIMD programs. All results are produced by executing TinyGPU instructions; no
-test bypasses the core by computing an expected answer in Python.
+encoding and decoding, assembler, core behaviour, machine scheduling, barriers,
+and end-to-end scalar, SIMD, and multi-core programs. All results are produced
+by executing TinyGPU instructions; no test bypasses the core by computing an
+expected answer in Python.
 
 Lint and format:
 
@@ -324,6 +402,7 @@ tinygpu/
 │   ├── architecture.md
 │   ├── isa.md
 │   ├── simd.md
+│   ├── scheduling.md
 │   ├── instruction_reference.md
 │   └── design_decisions.md
 ├── simulator/
@@ -337,6 +416,7 @@ tinygpu/
 │       ├── instruction.py
 │       ├── assembler.py
 │       ├── core.py
+│       ├── machine.py
 │       └── exceptions.py
 ├── tests/
 │   ├── test_alu.py
@@ -346,23 +426,36 @@ tinygpu/
 │   ├── test_instruction.py
 │   ├── test_assembler.py
 │   ├── test_core.py
+│   ├── test_machine.py
 │   └── test_integration.py
 ├── examples/
 │   ├── hello_gpu.asm
 │   ├── arithmetic.asm
 │   ├── loop.asm
 │   ├── memory.asm
-│   └── simd.asm
+│   ├── simd.asm
+│   ├── multicore.asm
+│   └── barrier.asm
 └── scripts/
-    └── run_example.py
+    ├── run_example.py
+    └── run_multicore.py
 ```
 
-## Current limitations (v0.2)
+## Current limitations (v0.3)
 
-- One execution core; SIMD has four lanes but there are no warps, lanes per
-  thread, or hardware scheduling.
+- Multiple cores share one 64 KiB memory but there is no cache, coherence
+  protocol, or atomic instruction. Concurrent writes to the same address are
+  resolved deterministically by scheduler order, not by a hardware memory
+  model.
+- The scheduler is functional, not timing-accurate: one instruction per
+  runnable core per cycle, no stalls, pipelines, or latency modelling.
+- All cores run the same program (SPMD). There are no independent kernels,
+  preemption, or work queues.
+- SIMD has four lanes per core but no warp-level SIMT, divergence masks, or
+  per-lane scheduling.
+- `BAR` is the only inter-core synchronization primitive; there are no fences,
+  atomics, or semaphores.
 - No matrix engine, Tensor Core, or floating point (FP16/BF16/FP8).
-- No caches, pipelining, cycle-accurate timing, or performance model.
 - No instruction memory: programs are loaded as Python objects.
 - No CUDA compatibility, PyTorch backend, SGLang integration, or Transformer
   execution.
@@ -372,7 +465,7 @@ tinygpu/
 - SIMD has no vector compare/branch or horizontal reduction instructions;
   scalar control flow and `VEXTRACT` handle those cases.
 
-These are intentionally out of scope for v0.2. See
+These are intentionally out of scope for v0.3. See
 [`docs/design_decisions.md`](docs/design_decisions.md) for every architectural
 choice and the alternatives considered.
 
@@ -382,7 +475,7 @@ choice and the alternatives considered.
 | --- | --- |
 | v0.1 | Single-core functional simulator |
 | v0.2 | SIMD / vector execution (implemented) |
-| v0.3 | Multiple execution units and parallel scheduling |
+| v0.3 | Multiple execution units and parallel scheduling (implemented) |
 | v0.4 | Matrix compute engine |
 | v0.5 | Cycle-accurate simulator |
 | v0.6 | SystemVerilog implementation of the base hardware |

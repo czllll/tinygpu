@@ -1,9 +1,9 @@
 # Design Decisions
 
 This record captures the architecture decisions taken while implementing
-TinyGPU v0.1 and v0.2, including the alternatives considered. Where the PRD left a
-choice open or contained an internal conflict, the resolution is documented
-here rather than silently changed.
+TinyGPU v0.1 through v0.3, including the alternatives considered. Where the
+PRD left a choice open or contained an internal conflict, the resolution is
+documented here rather than silently changed.
 
 ## DD-001: Add a B-Type format for conditional branches
 
@@ -242,5 +242,68 @@ movement, and load/store only. Reductions and vector control flow are deferred.
 
 **Rationale.** The PRD roadmap scopes v0.2 to SIMD execution. Deferring these
 keeps the ISA surface small and avoids committing to a mask/predication model
-before the v0.3 scheduling work clarifies it. `VEXTRACT` plus scalar
+before later scheduling and control-flow work clarifies it. `VEXTRACT` plus scalar
 instructions can express reductions today.
+
+## DD-021: Multi-core machine with an SPMD program model
+
+**Decision.** v0.3 introduces `Machine`, which owns a configurable number of
+`Core` instances (default 4). Every core runs the same instruction list with
+private scalar/vector registers and PC, and all cores share one data memory.
+
+**Rationale.** SPMD is the simplest parallel execution model that still
+matches GPU practice, and it keeps kernel loading unchanged: one program, many
+execution units. Private register files are the natural mapping to per-core
+RTL state. A configurable core count lets tests exercise 1, 2, and N cores
+without changing the ISA.
+
+## DD-022: Deterministic one-instruction-per-core scheduler
+
+**Decision.** `Machine.step()` executes one scheduler cycle in which every
+runnable core executes exactly one instruction, in ascending core-id order.
+Halted cores and cores waiting at a barrier are skipped. The scheduler is
+functional, not cycle-accurate.
+
+**Rationale.** A deterministic interleaving makes multi-core programs and
+their traces reproducible, which is required for reliable tests and debugging.
+Ascending issue order gives a simple, documented memory ordering rule. The
+model leaves room for a later cycle-accurate scheduler without changing
+architectural semantics.
+
+## DD-023: Core identity through read-only `CSRR` registers
+
+**Decision.** Add one I-Type instruction, `CSRR Rd, CSR`, with read-only
+selectors `CORE_ID` (0) and `CORE_COUNT` (1). The selector occupies the
+immediate field, and `rs1` must be zero. The assembler accepts symbolic names.
+
+**Rationale.** SPMD programs need to partition work by core. Special-casing
+two separate opcodes would waste encoding space and force a new format; a
+small CSR space is extensible for future status registers (for example cycle
+counters) and keeps the instruction format unchanged. Read-only access avoids
+committing to a writable control-register model in v0.3.
+
+## DD-024: Barrier semantics count halted cores as arrived
+
+**Decision.** `BAR` is an N-Type instruction. A waiting core keeps its PC on
+the barrier. The scheduler releases all waiting cores when every non-halted
+core is waiting; halted cores are treated as arrived. Single-core execution
+treats `BAR` as a no-op.
+
+**Rationale.** Counting halted cores as arrived prevents a late-exiting core
+from deadlocking survivors at a barrier, which is the common bulk-synchronous
+pattern. Keeping the PC on `BAR` makes the wait state explicit and observable.
+A single-core no-op keeps `Core` usable as a standalone v0.2-compatible
+execution unit.
+
+## DD-025: Shared memory without caches or atomics
+
+**Decision.** All cores share one `Memory` object. Within a scheduler cycle,
+reads observe writes from lower-id cores in the same cycle. v0.3 provides no
+caches, coherence protocol, atomic operations, or fences; `BAR` is the only
+cross-core ordering primitive.
+
+**Rationale.** The PRD scopes v0.3 to multiple execution units and a parallel
+scheduling model. A shared-memory functional model is sufficient to run SPMD
+kernels and to define deterministic results, while avoiding a premature
+consistency model. Cache and atomic semantics belong with the cycle-accurate
+and RTL work, where their cost can be evaluated.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from tinygpu.assembler import Assembler, assemble
 from tinygpu.exceptions import AssemblerError
-from tinygpu.instruction import Instruction, Opcode
+from tinygpu.instruction import CSR, Instruction, Opcode
 
 
 def test_basic_program_with_comments_and_hex() -> None:
@@ -224,3 +224,38 @@ def test_error_reports_line_number() -> None:
         assemble("LI R1, 1\nLI R2, nope\nHALT")
     assert exc_info.value.line == 2
     assert "line 2" in str(exc_info.value)
+
+
+def test_control_instructions_and_csr_aliases() -> None:
+    source = """
+        CSRR R1, CORE_ID
+        CSRR R2, NCORES
+        CSRR R3, 0
+        CSRR R4, core_count
+        BAR
+        HALT
+    """
+    program = assemble(source)
+    assert program == [
+        Instruction(Opcode.CSRR, rd=1, imm=CSR.CORE_ID),
+        Instruction(Opcode.CSRR, rd=2, imm=CSR.CORE_COUNT),
+        Instruction(Opcode.CSRR, rd=3, imm=CSR.CORE_ID),
+        Instruction(Opcode.CSRR, rd=4, imm=CSR.CORE_COUNT),
+        Instruction(Opcode.BAR),
+        Instruction(Opcode.HALT),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("CSRR R1", "expects 2 operand"),
+        ("CSRR R1, UNKNOWN", "unknown control register"),
+        ("CSRR R1, 2", "unknown control register"),
+        ("CSRR V1, CORE_ID", "invalid register"),
+        ("BAR 1", "expects 0 operand"),
+    ],
+)
+def test_control_assembler_errors(source: str, message: str) -> None:
+    with pytest.raises(AssemblerError, match=message):
+        assemble(source)

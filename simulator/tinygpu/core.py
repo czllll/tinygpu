@@ -1,6 +1,9 @@
-"""TinyGPU single-core control unit.
+"""TinyGPU single-core execution unit.
 
-The core implements the behavioural Fetch -> Decode -> Execute loop:
+A :class:`Core` is one execution unit.  v0.3 instantiates several cores
+inside a :class:`~tinygpu.machine.Machine`; each core has private scalar and
+vector registers but shares the machine memory.  The core implements the
+behavioural Fetch -> Decode -> Execute loop:
 
 * Fetch: read the instruction at ``pc`` from the loaded program.
 * Decode: the program is stored as validated :class:`Instruction` objects;
@@ -20,13 +23,15 @@ from typing import Literal
 
 from .alu import ALU, add, and_, div, mul, not_, or_, sar, shl, shr, sub, xor
 from .exceptions import (
+    BarrierWaitError,
     EmptyProgramError,
     ExecutionHaltedError,
+    IllegalInstructionError,
     IllegalOpcodeError,
     MaxStepsExceededError,
     ProgramCounterError,
 )
-from .instruction import Instruction, Opcode
+from .instruction import CSR, Instruction, Opcode
 from .memory import Memory
 from .registers import RegisterFile
 from .vector import VectorRegisterFile
@@ -53,16 +58,33 @@ class MemoryAccess:
 
 
 class Core:
-    """Sequential single-core TinyGPU execution unit."""
+    """One TinyGPU execution unit with private register files."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        memory: Memory | None = None,
+        core_id: int = 0,
+        core_count: int = 1,
+    ) -> None:
+        if isinstance(core_count, bool) or not isinstance(core_count, int):
+            raise TypeError(f"core_count must be an int, got {core_count!r}")
+        if core_count < 1:
+            raise ValueError("core_count must be at least 1")
+        if isinstance(core_id, bool) or not isinstance(core_id, int):
+            raise TypeError(f"core_id must be an int, got {core_id!r}")
+        if not 0 <= core_id < core_count:
+            raise ValueError(f"core_id {core_id} out of range for {core_count} core(s)")
+
+        self.core_id = core_id
+        self.core_count = core_count
         self.alu = ALU()
         self.registers = RegisterFile()
         self.vectors = VectorRegisterFile()
-        self.memory = Memory()
+        self.memory = memory if memory is not None else Memory()
         self._program: list[Instruction] = []
         self.pc: int = 0
         self.halted: bool = False
+        self.barrier_waiting: bool = False
         self.step_count: int = 0
         self.current_instruction: Instruction | None = None
         self.trace: list[TraceEntry] = []
@@ -103,10 +125,23 @@ class Core:
 
         self.pc = 0
         self.halted = False
+        self.barrier_waiting = False
         self.step_count = 0
         self.current_instruction = None
         self.trace = []
         self.memory_log = []
+
+    def release_barrier(self) -> None:
+        """Leave a pending ``BAR`` and advance the PC past it.
+
+        The multi-core scheduler calls this once every active core has reached
+        the barrier.
+        """
+
+        if not self.barrier_waiting:
+            raise BarrierWaitError("core is not waiting at a barrier")
+        self.barrier_waiting = False
+        self.pc += 1
 
     def reset(self, clear_program: bool = False) -> None:
         """Clear registers, vectors, and memory, then restart execution."""
@@ -136,6 +171,8 @@ class Core:
 
         if self.halted:
             raise ExecutionHaltedError("core has halted")
+        if self.barrier_waiting:
+            raise BarrierWaitError(f"core {self.core_id} is waiting at a barrier")
         if not self._program:
             raise EmptyProgramError("no program loaded")
         if not 0 <= self.pc < len(self._program):
@@ -294,6 +331,20 @@ class Core:
         elif op is Opcode.BNE:
             if self._read(instruction.rs1) != self._read(instruction.rs2):
                 next_pc = pc + 1 + instruction.imm
+        elif op is Opcode.CSRR:
+            csr = CSR(instruction.imm)
+            if csr is CSR.CORE_ID:
+                self._write(instruction.rd, self.core_id)
+            elif csr is CSR.CORE_COUNT:
+                self._write(instruction.rd, self.core_count)
+            else:  # pragma: no cover - CSR is exhaustive
+                raise IllegalInstructionError(f"unknown control register {csr!r}")
+        elif op is Opcode.BAR:
+            # A single core trivially satisfies a barrier.  In a multi-core
+            # machine the scheduler releases every waiting core together.
+            if self.core_count > 1:
+                self.barrier_waiting = True
+                next_pc = pc
         elif op is Opcode.HALT:
             self.halted = True
         else:  # pragma: no cover - Opcode is exhaustive

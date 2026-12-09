@@ -32,7 +32,7 @@ REGISTER_MASK = 0xF
 
 
 class Opcode(IntEnum):
-    """Opcode values for the TinyGPU v0.1 ISA."""
+    """Opcode values for the TinyGPU v0.3 ISA."""
 
     MOV = 0x01
     LI = 0x02
@@ -73,6 +73,15 @@ class Opcode(IntEnum):
     VINSERT = 0x25
     VLOAD = 0x26
     VSTORE = 0x27
+    CSRR = 0x28
+    BAR = 0x29
+
+
+class CSR(IntEnum):
+    """Read-only control/status registers exposed by ``CSRR``."""
+
+    CORE_ID = 0
+    CORE_COUNT = 1
 
 
 class Format(Enum):
@@ -125,6 +134,8 @@ _FORMATS: dict[Opcode, Format] = {
     Opcode.VINSERT: Format.R,
     Opcode.VLOAD: Format.M,
     Opcode.VSTORE: Format.M,
+    Opcode.CSRR: Format.I,
+    Opcode.BAR: Format.NONE,
 }
 
 # Opcodes whose semantics use only ``rd`` and ``rs1`` (or ``rd`` and ``imm``
@@ -138,10 +149,11 @@ _RD_RS1_ONLY = {
     Opcode.VNOT,
     Opcode.VBCAST,
     Opcode.VLI,
+    Opcode.CSRR,
 }
 _RS1_RS2_ONLY = {Opcode.BEQ, Opcode.BNE}
 _RD_RS1_IMM_ONLY = {Opcode.ADDI}
-_NO_FIELDS = {Opcode.HALT}
+_NO_FIELDS = {Opcode.HALT, Opcode.BAR}
 _JUMP = {Opcode.JMP}
 _LANE_FIELD = {Opcode.VEXTRACT, Opcode.VINSERT}
 _VECTOR_TWO_REGISTER = {Opcode.VMOV, Opcode.VNOT}
@@ -209,7 +221,8 @@ class Instruction:
     * M-Type: ``rd`` destination for ``LOAD`` or source for ``STORE``,
       ``rs1`` base address, ``imm`` signed byte offset.
     * B-Type: ``rs1``/``rs2`` compared registers, ``imm`` PC-relative offset.
-    * HALT: no fields.
+    * HALT/BAR: no fields.
+    * CSRR: ``rd`` destination and ``imm`` control-register selector.
 
     Vector instructions reuse these formats.  Their register fields name
     vector registers (``V0``–``V15``) unless the opcode explicitly moves data
@@ -252,6 +265,11 @@ class Instruction:
             raise IllegalInstructionError(
                 f"{self.opcode.name}: lane must be in 0..{LANE_COUNT - 1}"
             )
+        if self.opcode is Opcode.CSRR:
+            try:
+                CSR(self.imm)
+            except ValueError as exc:
+                raise IllegalInstructionError(f"CSRR: unknown control register {self.imm}") from exc
 
     @property
     def format(self) -> Format:
@@ -375,6 +393,8 @@ def format_instruction(instruction: Instruction) -> str:
             address = f"[R{instruction.rs1} - {abs(offset)}]"
         prefix = "V" if op in _VECTOR_MEMORY else "R"
         return f"{name} {prefix}{instruction.rd}, {address}"
+    if op is Opcode.CSRR:
+        return f"{name} R{instruction.rd}, {CSR(instruction.imm).name}"
     if op in (Opcode.LI, Opcode.LUI):
         return f"{name} R{instruction.rd}, {instruction.imm}"
     if op is Opcode.VLI:

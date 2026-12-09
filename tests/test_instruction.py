@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from tinygpu.exceptions import IllegalInstructionError, IllegalOpcodeError
 from tinygpu.instruction import (
+    CSR,
     Format,
     Instruction,
     Opcode,
@@ -52,6 +53,9 @@ SAMPLES = [
     Instruction(Opcode.VINSERT, rd=1, rs1=2, rs2=3),
     Instruction(Opcode.VLOAD, rd=1, rs1=2, imm=16),
     Instruction(Opcode.VSTORE, rd=3, rs1=4, imm=-16),
+    Instruction(Opcode.CSRR, rd=1, imm=CSR.CORE_ID),
+    Instruction(Opcode.CSRR, rd=2, imm=CSR.CORE_COUNT),
+    Instruction(Opcode.BAR),
 ]
 
 
@@ -83,6 +87,8 @@ def test_format_assignment() -> None:
     assert Instruction(Opcode.VLI, rd=1, imm=1).format is Format.I
     assert Instruction(Opcode.VLOAD, rd=1, rs1=2).format is Format.M
     assert Instruction(Opcode.VEXTRACT, rd=1, rs1=2, rs2=3).format is Format.R
+    assert Instruction(Opcode.CSRR, rd=1, imm=CSR.CORE_ID).format is Format.I
+    assert Instruction(Opcode.BAR).format is Format.NONE
 
 
 def test_known_encodings() -> None:
@@ -206,3 +212,28 @@ def test_format_instruction_text() -> None:
     assert str(Instruction(Opcode.VINSERT, rd=1, rs1=2, rs2=3)) == "VINSERT V1, R2, 3"
     assert str(Instruction(Opcode.VMOV, rd=1, rs1=2)) == "VMOV V1, V2"
     assert str(Instruction(Opcode.VNOT, rd=1, rs1=2)) == "VNOT V1, V2"
+    assert str(Instruction(Opcode.CSRR, rd=1, imm=CSR.CORE_ID)) == "CSRR R1, CORE_ID"
+    assert str(Instruction(Opcode.CSRR, rd=2, imm=CSR.CORE_COUNT)) == ("CSRR R2, CORE_COUNT")
+    assert str(Instruction(Opcode.BAR)) == "BAR"
+
+
+def test_unknown_control_register_rejected() -> None:
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.CSRR, rd=1, imm=2)
+    word = Instruction(Opcode.CSRR, rd=1, imm=CSR.CORE_ID).encode()
+    with pytest.raises(IllegalInstructionError):
+        Instruction.decode((word & ~((1 << 18) - 1)) | 7)
+
+
+def test_control_instruction_noncanonical_fields_rejected() -> None:
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.CSRR, rd=1, rs1=2, imm=CSR.CORE_ID)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.BAR, rd=1)
+    with pytest.raises(IllegalInstructionError):
+        Instruction(Opcode.BAR, imm=1)
+
+
+def test_csr_values_are_stable() -> None:
+    assert int(CSR.CORE_ID) == 0
+    assert int(CSR.CORE_COUNT) == 1

@@ -7,6 +7,7 @@ from tinygpu.assembler import assemble
 from tinygpu.core import Core
 from tinygpu.exceptions import (
     AddressOutOfRangeError,
+    BarrierWaitError,
     DivideByZeroError,
     EmptyProgramError,
     ExecutionHaltedError,
@@ -406,3 +407,64 @@ def test_reset_clears_vectors_but_restart_preserves_them() -> None:
     core.reset()
     assert core.vectors.read(1) == (0, 0, 0, 0)
     assert core.snapshot_vectors(nonzero_only=True) == {}
+
+
+def test_csrr_reads_core_id_and_count() -> None:
+    core = Core(core_id=2, core_count=4)
+    core.load_program(assemble("CSRR R1, CORE_ID\nCSRR R2, NCORES\nHALT"))
+    core.run()
+    assert core.registers.read(1) == 2
+    assert core.registers.read(2) == 4
+
+
+def test_single_core_barrier_is_a_no_op() -> None:
+    core = Core()
+    core.load_program(assemble("LI R1, 1\nBAR\nADDI R1, R1, 1\nHALT"))
+    assert core.run() == 4
+    assert core.registers.read(1) == 2
+    assert core.barrier_waiting is False
+
+
+def test_multicore_barrier_waits_and_releases() -> None:
+    core = Core(core_id=1, core_count=2)
+    core.load_program(assemble("LI R1, 7\nBAR\nADDI R1, R1, 1\nHALT"))
+    core.step()
+    instruction = core.step()
+    assert instruction.opcode is Opcode.BAR
+    assert core.barrier_waiting is True
+    assert core.pc == 1
+    assert core.step_count == 2
+
+    with pytest.raises(BarrierWaitError):
+        core.step()
+
+    core.release_barrier()
+    assert core.barrier_waiting is False
+    assert core.pc == 2
+    core.step()
+    assert core.registers.read(1) == 8
+
+
+def test_restart_and_reset_clear_barrier_wait() -> None:
+    core = Core(core_id=0, core_count=2)
+    core.load_program(assemble("BAR\nHALT"))
+    core.step()
+    assert core.barrier_waiting is True
+    core.restart()
+    assert core.barrier_waiting is False
+    core.step()
+    assert core.barrier_waiting is True
+    core.reset()
+    assert core.barrier_waiting is False
+    assert core.pc == 0
+
+
+def test_core_validation() -> None:
+    with pytest.raises(ValueError):
+        Core(core_count=0)
+    with pytest.raises(ValueError):
+        Core(core_id=2, core_count=2)
+    with pytest.raises(TypeError):
+        Core(core_id=True, core_count=2)
+    with pytest.raises(BarrierWaitError):
+        Core().release_barrier()

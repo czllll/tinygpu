@@ -1,6 +1,6 @@
 # TinyGPU Instruction Reference
 
-This reference lists every v0.1 instruction, its assembly syntax, operands,
+This reference lists every v0.3 instruction, its assembly syntax, operands,
 semantics, and exceptions. The normative bit layouts are in `isa.md`.
 
 Conventions:
@@ -281,6 +281,32 @@ registers.
 - Operation: write the four lanes of `Vd` as little-endian 32-bit words.
 - Requires 16-byte alignment and the full 128-bit transfer must fit in memory.
 - Logged as four consecutive 32-bit writes.
+
+## Multi-core control
+
+### `CSRR Rd, CSR`
+
+- Format: I-Type; the immediate field selects the control register.
+- Operation: `R[Rd] ← CSR[selector]`.
+- Supported read-only selectors:
+  - `CORE_ID` (`0`): index of the executing core.
+  - `CORE_COUNT` (`1`): number of cores in the machine.
+- Assembler aliases: `COREID` for `CORE_ID`, `NCORES` for `CORE_COUNT`.
+- Numeric selectors are accepted. Unknown selectors are rejected by the
+  assembler, constructor, and decoder.
+- `rs1` must be zero.
+
+### `BAR`
+
+- Format: N-Type; no operands.
+- Operation: signal that this core has reached a machine-wide barrier.
+- In a multi-core machine the PC stays on `BAR` and the core issues nothing
+  until every non-halted core has arrived. The scheduler then advances every
+  waiting core past the barrier.
+- A halted core counts as arrived.
+- In a single-core core, `BAR` is a no-op.
+- Stepping a waiting core directly raises `BarrierWaitError`.
+- Full scheduling semantics: [`scheduling.md`](scheduling.md).
 
 ## Pseudo-instructions
 
